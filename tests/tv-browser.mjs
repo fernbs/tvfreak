@@ -179,15 +179,17 @@ try {
   assert.equal(await phone.locator('.primary-nav').isVisible(),false)
   for (const [width,height] of [[320,568],[375,812],[430,932],[844,390],[390,844]]) {
     await phone.setViewportSize({width,height})
+    await phone.waitForFunction(w => Math.abs(innerWidth - w) < 1, width)
     const geometry = await phone.evaluate(() => {
       const rect = sel => document.querySelector(sel).getBoundingClientRect()
-      return [getComputedStyle(document.querySelector('.home-switch')).justifyContent === 'flex-start',
+      return [Math.abs(rect('.home-switch button:first-child').left - rect('.spotlight').left) < 1,
+        rect('.home-switch button:nth-child(2)').left - rect('.home-switch button:first-child').right <= 25,
         rect('.home-switch button:last-child').right <= innerWidth,
         rect('.wordmark').top >= 21,rect('.phone-menu-trigger').right <= innerWidth,
         Math.abs(rect('main').bottom - innerHeight) <= 1,rect('.spotlight-action').right < rect('.resume-controls').left,
         rect('.watch-progress').bottom < rect('.spotlight').bottom-10]
     })
-    assert.deepEqual(geometry,Array(7).fill(true),'Phone layout '+width+' '+JSON.stringify(geometry))
+    assert.deepEqual(geometry,Array(8).fill(true),'Phone layout '+width+' '+JSON.stringify(geometry))
   }
   await phone.getByLabel('Next title').click()
   await resume.getByText('Paused film').waitFor()
