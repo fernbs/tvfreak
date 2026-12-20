@@ -23,4 +23,4 @@ Personal lists are independent collections. Their Watchlist sections show only u
 
 ## Local verification
 
-Use Node 24 or newer. From the app folder run `npm test`. For the two TV integration cases, set `TVFREAK_TV_WORKER` to the companion worker.js path. Run `npm run test:browser` with Chrome and Playwright installed. The optional `PLAYWRIGHT_MODULE` variable accepts an absolute module path. These tests use disposable SQLite, the actual Worker routes and simulated providers.
+Use Node 24 or newer. From the app folder run `npm test`. The suite includes four TV cases using `tv-addon/worker.js`. Set `TVFREAK_TV_WORKER` only to test a different copy. Run `npm run test:browser` with Chrome and Playwright installed. The optional `PLAYWRIGHT_MODULE` variable accepts an absolute module path. These tests use disposable SQLite, the actual Worker routes and simulated providers.
