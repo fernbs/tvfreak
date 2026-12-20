@@ -1,6 +1,14 @@
 export type SeriesStatus = 'completed' | 'watching' | 'dropped' | 'plantowatch'
 
-export interface Series {
+export interface QueueItem {
+  queue?: 'watchlist' | 'watching' | 'caughtup' | 'completed' | 'dropped'
+  pausedAt?: string | null
+  progress?: number | null
+}
+
+export interface Series extends QueueItem {
+  resumeSeason?: number | null
+  resumeEpisode?: number | null
   id?: number
   tmdbId: number | null
   title: string
@@ -10,6 +18,7 @@ export interface Series {
   firstAirDate: string | null
   lastAirDate: string | null
   numberOfSeasons: number | null
+  genreIds?: number[]
   notes: string
   nextEpisodeDate: string | null
   nextEpisodeName: string | null
@@ -37,15 +46,18 @@ export interface WatchProvider {
 export interface TmdbSearchResult {
   id: number
   name: string
+  genre_ids?: number[]
   poster_path: string | null
   overview: string
   first_air_date: string
   number_of_seasons?: number
   vote_average?: number
+  vote_count?: number
   popularity?: number
 }
 
 export interface TmdbSeason {
+  poster_path?: string | null
   season_number: number
   name: string
   episode_count: number
@@ -54,6 +66,8 @@ export interface TmdbSeason {
 }
 
 export interface TmdbEpisode {
+  runtime?: number | null
+  still_path?: string | null
   episode_number: number
   name: string
   air_date: string
@@ -89,6 +103,7 @@ export interface TmdbCredits {
 }
 
 export interface TmdbShowDetail {
+  backdrop_path?: string | null
   id: number
   name: string
   poster_path: string | null
@@ -118,7 +133,7 @@ export const STATUS_CONFIG: Record<SeriesStatus, {
 
 export type MovieStatus = 'completed' | 'plantowatch' | 'dropped'
 
-export interface Movie {
+export interface Movie extends QueueItem {
   id?: number
   tmdbId: number | null
   title: string
@@ -127,6 +142,7 @@ export interface Movie {
   overview: string | null
   releaseDate: string | null
   runtime: number | null
+  genreIds?: number[]
   notes: string
   imdbRating: string | null
   rtRating: string | null
@@ -169,4 +185,18 @@ export interface MovieListItem {
   year: number | null
   posterPath: string | null
   overview: string | null
+}
+
+// The stored status also describes release availability. The shared D1 views
+// combine it with playback and history to decide where a title belongs.
+export function queueOf(item: Series | Movie) {
+  return item.queue ?? (item.status === 'plantowatch' ? 'watchlist' : item.status)
+}
+
+export function queueConfig(item: Series | Movie) {
+  const queue = queueOf(item)
+  if (queue === 'caughtup') return { label: 'Caught up', color: '#A99CFF' }
+  if (queue === 'watchlist') return MOVIE_STATUS_CONFIG.plantowatch
+  if (queue === 'watching' || 'firstAirDate' in item) return STATUS_CONFIG[queue]
+  return MOVIE_STATUS_CONFIG[queue]
 }
