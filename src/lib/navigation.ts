@@ -55,6 +55,7 @@ export function setupNavigation() {
     }
     if (!tv || !e.key.startsWith('Arrow') || active.matches('select,textarea') ||
       (active.matches('input') && ['ArrowLeft','ArrowRight'].includes(e.key))) return
+    if (active.closest('.resume-carousel:has(.resume-controls)') && ['ArrowLeft','ArrowRight'].includes(e.key)) return
     e.preventDefault()
     const horizontal = ['ArrowLeft','ArrowRight'].includes(e.key)
     const sign = ['ArrowLeft','ArrowUp'].includes(e.key) ? -1 : 1

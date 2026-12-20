@@ -1,5 +1,10 @@
 import type { Series, TmdbShowDetail, TmdbSeason } from '../types'
 
+// A real pause in the first few seconds is different from an unstarted title.
+export function playedPercent(value: number) {
+  return value > 0 && value < 1 ? '<1%' : Math.round(value) + '%'
+}
+
 export function releasedCount(season: TmdbSeason, last: TmdbShowDetail['last_episode_to_air'], today: string) {
   if (season.season_number <= 0 || !season.air_date || season.air_date > today) return 0
   return last?.season_number === season.season_number ? last.episode_number : season.episode_count

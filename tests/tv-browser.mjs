@@ -6,7 +6,7 @@ import { createServer } from 'vite'
 import { library } from './fixture.mjs'
 import worker from '../worker/src/index.ts'
 
-const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright')
+const { chromium, webkit } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const { api, DB, db } = library()
 const stamp = new Date().toISOString()
 await api('series', { title:'Test series', tmdbId:999123, status:'watching',
@@ -16,7 +16,7 @@ const server = await createServer({
   define:{ 'import.meta.env.VITE_OMDB_API_KEY': JSON.stringify('demo'), 'import.meta.env.VITE_WORKER_URL': JSON.stringify('https://library.test') },
   server:{ host:'127.0.0.1', port:0 },
 })
-let browser
+let browser, safari
 try {
   await server.listen()
   const origin = server.resolvedUrls.local[0]
@@ -26,7 +26,7 @@ try {
   const errors = []
   page.on('pageerror', e => errors.push(e.message))
   let fail = true
-  await page.route('**/*',async route => {
+  const intercept = async route => {
     const req = route.request()
     const {hostname,pathname} = new URL(req.url())
     if (req.url().startsWith(origin)) return route.continue()
@@ -35,6 +35,10 @@ try {
       const request = new Request(req.url(),{method:req.method(),headers:req.headers(),body:req.postData() ?? undefined})
       const res = await worker.fetch(request,{ DB, LIBRARY_TOKEN:'test-only' })
       return route.fulfill({status:res.status,body:await res.text(),headers:Object.fromEntries(res.headers)})
+    }
+    if (pathname.endsWith('/movie/999123/external_ids')) return route.fulfill({json:{imdb_id:'tt999124'}})
+    if (hostname==='www.omdbapi.com' && req.url().includes('tt999124')) {
+      return route.fulfill({json:{Response:'True',imdbRating:'7.6',Ratings:[{Source:'Rotten Tomatoes',Value:'91%'}]}})
     }
     if (pathname.endsWith('/external_ids')) return route.fulfill({json:{imdb_id:'tt'+pathname.split('/').at(-2)}})
     if (hostname==='www.omdbapi.com' && req.url().includes('tt999123')) {
@@ -56,7 +60,8 @@ try {
       episodes:[{episode_number:1,air_date:'2022-01-02',name:'Episode 1'}],
     }})
     return route.fulfill({json:{results:[]}})
-  })
+  }
+  await page.route('**/*',intercept)
   await page.clock.install()
   await page.goto(origin+'?tv=1')
   const unlock = async key => {
@@ -141,9 +146,87 @@ try {
   await page.getByRole('button',{name:'Settings'}).click()
   await page.getByRole('button',{name:'Reset',exact:true}).click()
   assert.equal(await accent(),'#A6FF38')
+  // Paused films and episodes can share an ID but have distinct progress.
+  await api('movies',{title:'Paused film', tmdbId:999123, status:'plantowatch', notes:'',
+    updatedAt:stamp, addedAt:stamp, imdbRating:'7.6', rtRating:'91%'},201)
+  db.exec("INSERT INTO tv_playback(kind,tmdbId,season,episode,progress,pausedAt) VALUES ('episode',999123,1,1,41,'2026-03-04'),('movie',999123,-1,-1,62,'2026-03-03')")
+  db.exec("UPDATE series SET status='completed' WHERE tmdbId=999123")
+  assert.equal((await api('series/1')).queue, 'watching')
+  await page.reload()
+  await unlock('test-only')
+  const banner = page.locator('.spotlight')
+  await page.locator('.poster-card').filter({ hasText:'Test series' }).waitFor()
+  await banner.focus()
+  await page.keyboard.press('ArrowRight')
+  assert.equal(await banner.locator('strong').innerText(),'Paused film')
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await banner.locator('strong').innerText(),'Test series')
+  assert.ok(await banner.evaluate(el => document.activeElement === el))
+
+  if (process.env.TEST_WEBKIT) safari = await webkit.launch({headless:true})
+  const phone = await (safari ?? browser).newPage({viewport:{width:390,height:844},hasTouch:true,
+    isMobile:true,locale:'es-ES',serviceWorkers:'block',userAgent:'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148'})
+  phone.on('pageerror', e => errors.push(e.message))
+  phone.setDefaultTimeout(7500)
+  await phone.route('**/*',intercept)
+  await phone.goto(origin)
+  await phone.locator('input[type=password]').fill('test-only')
+  await phone.getByText('Unlock library').click()
+  const resume = phone.locator('.spotlight')
+  await resume.getByText('Seguir viendo').waitFor()
+  const progress = resume.getByRole('progressbar')
+  assert.equal(await progress.getAttribute('aria-valuenow'),'41')
+  assert.equal(await phone.locator('.primary-nav').isVisible(),false)
+  for (const [width,height] of [[320,568],[375,812],[430,932],[844,390],[390,844]]) {
+    await phone.setViewportSize({width,height})
+    await phone.waitForFunction(w => Math.abs(innerWidth - w) < 1, width)
+    const geometry = await phone.evaluate(() => {
+      const rect = sel => document.querySelector(sel).getBoundingClientRect()
+      return [Math.abs(rect('.home-switch button:first-child').left - rect('.spotlight').left) < 1,
+        rect('.home-switch button:nth-child(2)').left - rect('.home-switch button:first-child').right <= 25,
+        rect('.home-switch button:last-child').right <= innerWidth,
+        rect('.wordmark').top >= 21,rect('.phone-menu-trigger').right <= innerWidth,
+        Math.abs(rect('main').bottom - innerHeight) <= 1,rect('.spotlight-action').right < rect('.resume-controls').left,
+        rect('.watch-progress').bottom < rect('.spotlight').bottom-10]
+    })
+    assert.deepEqual(geometry,Array(8).fill(true),'Phone layout '+width+' '+JSON.stringify(geometry))
+  }
+  await phone.getByLabel('Next title').click()
+  await resume.getByText('Paused film').waitFor()
+  assert.equal(await progress.getAttribute('aria-valuenow'),'62')
+  await resume.getByLabel('IMDb 7.6').waitFor()
+  await resume.getByLabel('Rotten Tomatoes 91%').waitFor()
+  await phone.getByLabel('Next title').click()
+  await resume.getByText('Test series').waitFor()
+  const slideBox = await resume.boundingBox()
+  await phone.mouse.move(slideBox.x + 180,slideBox.y + 45)
+  await phone.mouse.down()
+  await phone.mouse.move(slideBox.x + 60,slideBox.y + 45,{steps:5})
+  await phone.mouse.up()
+  await resume.getByText('Paused film').waitFor()
+  assert.equal(await phone.getByRole('dialog').count(),0)
+  await phone.getByLabel('Previous title').click()
+  await resume.getByText('Test series').waitFor()
+  await phone.getByLabel('Previous title').click()
+  await resume.click()
+  await phone.getByRole('dialog').getByText('Paused film',{exact:true}).first().waitFor()
+  await phone.keyboard.press('Escape')
+  const menu = phone.getByRole('button',{name:'Menu',exact:true})
+  await menu.click()
+  await phone.getByRole('dialog').getByText('Library',{exact:true}).click()
+  await phone.locator('.page-name').getByText('Library').waitFor()
+  await menu.click()
+  await phone.keyboard.press('Escape')
+  await phone.locator('#phone-menu').waitFor({state:'hidden'})
+  await menu.click()
+  await phone.getByRole('dialog').getByText('Home',{exact:true}).click()
+  await phone.getByText('Watchlist',{exact:true}).first().click()
+  assert.equal(await resume.count(),0)
   assert.deepEqual(errors,[])
+  console.log('Phone menu, edge-to-edge height, series/film carousel, progress and ratings passed')
   console.log('Chrome TV mode, access, history, failure recovery, queues, remote focus, recommendations, ratings and theme persistence passed')
 } finally {
+  await safari?.close()
   await browser?.close()
   await server.close()
   db.close()

@@ -1,3 +1,4 @@
+import { playedPercent } from '../lib/progress'
 import { SegmentedProgress } from './SegmentedProgress'
 import { LibraryRatings } from './RatingBadges'
 import { useState } from 'react'
@@ -20,7 +21,7 @@ export function PosterCard({ item, onOpen, showStatus = true, dateLabel }: {
   const Icon = tv ? Tv : Film
   const date = tv ? item.nextEpisodeDate : item.releaseDate
   const label = config.label
-  const badge = dateLabel || (item.progress ? Math.round(item.progress) + '%' : item.status === 'dropped' || item.status === 'completed' ? null :
+  const badge = dateLabel || (item.progress ? playedPercent(item.progress) : item.status === 'dropped' || item.status === 'completed' ? null :
     date && date > localDate() ? formatAirDate(date) : tv && date ? 'New' : null)
 
   return (
