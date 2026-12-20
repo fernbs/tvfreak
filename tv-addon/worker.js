@@ -445,7 +445,8 @@ async function cached(request, ctx, maxAge, build) {
   const cache = caches.default
   const key = new Request(new URL(request.url).toString(), { method: 'GET' })
   const hit = await cache.match(key)
-  if (hit) return hit
+  // Un despliegue no purga automáticamente las copias anteriores de 12 horas.
+  if (hit && hit.headers.get('Cache-Control') === `public, max-age=${maxAge}`) return hit
   const data = await build()
   if (!data.metas?.length) return json(data,0)
   const res = json(data, maxAge)
