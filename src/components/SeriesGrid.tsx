@@ -1,5 +1,6 @@
+import { RatingBadges } from './RatingBadges'
 import type { Series } from '../types'
-import { STATUS_CONFIG } from '../types'
+import { queueConfig } from '../types'
 import { SeriesCard } from './SeriesCard'
 import { SkeletonCard } from './SkeletonCard'
 import { posterUrl } from '../lib/tmdb'
@@ -25,7 +26,7 @@ export function SeriesGrid({ series, loading, onSelect, viewMode = 'small' }: Pr
       )
     }
     return (
-      <div className={`pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
+      <div className={`poster-grid pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
         {Array.from({ length: 18 }).map((_, i) => <SkeletonCard key={i} />)}
       </div>
     )
@@ -44,10 +45,10 @@ export function SeriesGrid({ series, loading, onSelect, viewMode = 'small' }: Pr
     return (
       <div className="space-y-2 pt-2">
         {series.map(s => {
-          const config = STATUS_CONFIG[s.status]
+          const config = queueConfig(s)
           const poster = posterUrl(s.posterPath, 'w185')
-          const now = new Date()
-          const hasUpcoming = s.nextEpisodeDate && new Date(s.nextEpisodeDate) > now
+          const now = new Date().setHours(0,0,0,0)
+          const hasUpcoming = s.nextEpisodeDate && new Date(s.nextEpisodeDate + 'T00:00:00').getTime() > now
           return (
             <button
               key={s.id ?? s.tmdbId}
@@ -69,19 +70,18 @@ export function SeriesGrid({ series, loading, onSelect, viewMode = 'small' }: Pr
                   >
                     {config.label}
                   </span>
+                  {!!s.progress && <span className="text-xs">{Math.round(s.progress)}%</span>}
                   {hasUpcoming && s.nextEpisodeDate && (
                     <span className="text-[10px] text-[#48484A] truncate">
                       {formatAirDate(s.nextEpisodeDate)}
                     </span>
                   )}
-                  {!hasUpcoming && s.status === 'plantowatch' && !s.nextEpisodeDate && (
+                  {!hasUpcoming && s.queue === 'caughtup' && !s.nextEpisodeDate && (
                     <span className="text-[10px] text-[#48484A]">TBA</span>
                   )}
                 </div>
               </div>
-              {s.imdbRating && (
-                <span className="text-xs shrink-0"><span className="text-[var(--color-accent)]">★</span><span className="text-white"> {s.imdbRating}</span></span>
-              )}
+              <RatingBadges imdb={s.imdbRating} rt={s.rtRating} />
             </button>
           )
         })}
@@ -90,7 +90,7 @@ export function SeriesGrid({ series, loading, onSelect, viewMode = 'small' }: Pr
   }
 
   return (
-    <div className={`pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5'}`}>
+    <div className={`poster-grid pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5 sm:grid-cols-4 md:grid-cols-5'}`}>
       {series.map(s => (
         <SeriesCard key={s.id ?? s.tmdbId} series={s} onClick={onSelect} />
       ))}

@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { motion, AnimatePresence } from 'framer-motion'
+import { toast } from 'sonner'
+import { motion } from 'framer-motion'
 import { X, GitMerge, Check } from 'lucide-react'
 import { posterUrl } from '../lib/tmdb'
 import { resolveDuplicate } from '../lib/api'
@@ -15,18 +16,21 @@ interface Props {
 export function DuplicateModal({ groups, onClose, onResolved }: Props) {
   const [current, setCurrent] = useState(0)
   const [resolving, setResolving] = useState<number | null>(null)
-  const [resolved, setResolved] = useState<number[]>([])
 
-  const remaining = groups.filter((_, i) => !resolved.includes(i))
-  const group = remaining[current - resolved.filter(i => i < current).length] ?? remaining[0]
+
+  const remaining = groups
+  const group = remaining[current] ?? remaining[0]
   const isDone = remaining.length === 0
 
-  async function handleKeep(keepId: number, removeId: number, groupIndex: number) {
+  async function handleKeep(keepId: number, removeId: number) {
+    if (!confirm('Merge the two histories and notes? Only the selected title will remain.')) return
     setResolving(keepId)
     try {
       await resolveDuplicate(keepId, removeId)
-      setResolved(prev => [...prev, groupIndex])
-      onResolved()
+      await onResolved()
+      setCurrent(0)
+    } catch { toast.error('Could not merge these titles. Refresh your library.')
+
     } finally {
       setResolving(null)
     }
@@ -37,14 +41,14 @@ export function DuplicateModal({ groups, onClose, onResolved }: Props) {
     setCurrent(nextIndex)
   }
 
-  const originalGroupIndex = groups.indexOf(group)
+
 
   return (
     <motion.div
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+      role="dialog" aria-modal="true" aria-label="Resolve duplicates" className="fixed inset-0 z-[60] flex items-center justify-center p-4"
     >
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={onClose} />
 
@@ -65,7 +69,7 @@ export function DuplicateModal({ groups, onClose, onResolved }: Props) {
             </p>
           </div>
           <button
-            onClick={onClose}
+            aria-label="Close" onClick={onClose}
             className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#1C1C1E] border border-white/8 text-[#8E8E93] transition-colors"
           >
             <X className="w-4 h-4" />
@@ -82,7 +86,7 @@ export function DuplicateModal({ groups, onClose, onResolved }: Props) {
               <p className="text-sm font-medium text-[#F5F5F7]">All duplicates resolved</p>
               <p className="text-xs text-[#48484A] mt-1">Your library is clean</p>
               <button
-                onClick={onClose}
+                aria-label="Close" onClick={onClose}
                 className="mt-5 px-4 py-2 bg-white/8 hover:bg-white/12 text-[#F5F5F7] text-sm font-medium rounded-2xl transition-colors"
               >
                 Close
@@ -95,7 +99,7 @@ export function DuplicateModal({ groups, onClose, onResolved }: Props) {
               </p>
 
               <div className="grid grid-cols-2 gap-3">
-                {group.series.map(s => {
+                {group.series.slice(0, 2).map(s => {
                   const poster = posterUrl(s.posterPath, 'w185')
                   const config = STATUS_CONFIG[s.status]
                   const otherIds = group.series.filter(o => o.id !== s.id).map(o => o.id!)
@@ -122,9 +126,9 @@ export function DuplicateModal({ groups, onClose, onResolved }: Props) {
                           <span style={{ color: config.color }}>{config.label}</span>
                         </p>
                         <button
-                          onClick={() => handleKeep(s.id!, otherIds[0], originalGroupIndex)}
+                          onClick={() => handleKeep(s.id!, otherIds[0])}
                           disabled={resolving !== null}
-                          className="w-full py-1.5 bg-[var(--color-accent)] hover:bg-[#A63FD9] disabled:opacity-50 text-white text-xs font-medium rounded-xl transition-colors"
+                          className="w-full py-1.5 bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] disabled:opacity-50 text-white text-xs font-medium rounded-xl transition-colors"
                         >
                           {resolving === s.id ? 'Keeping...' : 'Keep this'}
                         </button>

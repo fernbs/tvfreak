@@ -1,3 +1,4 @@
+import { setupNavigation } from './lib/navigation'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
@@ -5,7 +6,8 @@ import './index.css'
 import App from './App.tsx'
 import { getAccentColor, applyAccentColor } from './lib/settings'
 
-applyAccentColor(getAccentColor())
+applyAccentColor(getAccentColor(), false)
+setupNavigation()
 
 const isStandalone =
   window.matchMedia('(display-mode: standalone)').matches ||
@@ -29,7 +31,7 @@ update()
 window.visualViewport?.addEventListener('resize', update)
 window.addEventListener('orientationchange', () => setTimeout(update, 100))
 
-if ('serviceWorker' in navigator) {
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     // updateViaCache: 'none' bypasses the browser's HTTP cache when checking
     // for a new SW script, so GitHub Pages' max-age doesn't block updates.
@@ -42,9 +44,10 @@ if ('serviceWorker' in navigator) {
 
   // When a new SW activates and claims control, reload so the new JS bundle loads.
   // The guard prevents double-reloads if the event fires more than once.
+  const hadController = Boolean(navigator.serviceWorker.controller)
   let reloading = false
   navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (reloading) return
+    if (reloading || !hadController) return
     reloading = true
     window.location.reload()
   })

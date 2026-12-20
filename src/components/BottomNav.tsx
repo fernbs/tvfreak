@@ -18,14 +18,14 @@ const tabs = [
 export function BottomNav({ active, onChange }: Props) {
   return (
     <nav
-      className="shrink-0 w-full flex bg-black/94 backdrop-blur-2xl border-t border-white/6"
+      aria-label="Main" className="primary-nav shrink-0 w-full flex bg-black/94 backdrop-blur-2xl border-t border-white/6"
       style={{ paddingBottom: 'var(--nav-bleed, 0px)' }}
     >
       {tabs.map(({ id, icon: Icon, label }) => {
         const isActive = active === id
         return (
           <button
-            key={id}
+            key={id} aria-current={isActive ? 'page' : undefined}
             onClick={() => onChange(id)}
             className="flex-1 flex flex-col items-center justify-center gap-[5px] py-3 relative transition-colors"
           >

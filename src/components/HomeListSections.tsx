@@ -1,3 +1,5 @@
+import { LibraryRatings } from './RatingBadges'
+import { PosterCard } from './SeriesCard'
 // Secciones del Inicio, una por lista de películas (las mismas que ve la tele).
 // La papelera junto al nombre borra la lista, y sus películas vuelven a "Films".
 import { Trash2 } from 'lucide-react'
@@ -52,7 +54,7 @@ export function HomeListSections({ lists, items, allMovies, viewMode, onMovieSel
         return (
           <div key={l.id} className="mt-5">
             <div className="flex items-center justify-between mb-2 mt-1">
-              <p className="text-xs text-[#48484A] uppercase tracking-wider font-medium">{l.name}</p>
+              <h2 className="shelf-heading">{l.name} <span>{movies.length}</span></h2>
               <button onClick={() => remove(l)} aria-label={`Delete list ${l.name}`} className="p-1.5 -mr-1.5 rounded-full text-rose-400/70 active:bg-white/8">
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -72,37 +74,15 @@ export function HomeListSections({ lists, items, allMovies, viewMode, onMovieSel
                       <p className="text-sm font-medium text-[#F5F5F7] truncate">{m.title}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <p className="text-[10px] text-[#48484A]">Film</p>
-                        {m.imdbRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#F5C518]">IMDb</span> {m.imdbRating}</span>}
-                        {m.rtRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#FA320A]">RT</span> {m.rtRating}</span>}
+                        <LibraryRatings item={m} />
                       </div>
                     </div>
                   </button>
                 ))}
               </div>
             ) : (
-              <div className={`grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
-                {movies.map(m => (
-                  <button
-                    key={m.tmdbId}
-                    onClick={() => onMovieSelect(m)}
-                    className="relative text-left active:opacity-70 transition-opacity"
-                  >
-                    <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#1C1C1E] mb-1 relative">
-                      {m.posterPath ? (
-                        <img src={posterUrl(m.posterPath, 'w342') ?? ''} alt={m.title} className="w-full h-full object-cover" loading="lazy" />
-                      ) : (
-                        <div className="w-full h-full flex items-center justify-center p-2">
-                          <span className="text-[10px] text-[#48484A] text-center">{m.title}</span>
-                        </div>
-                      )}
-                      <div className="absolute right-1.5 bottom-1.5 flex flex-col items-end gap-0.5">
-                        {m.rtRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#FA320A]">RT</span><span className="text-white"> {m.rtRating}</span></div>}
-                        {m.imdbRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#F5C518]">IMDb</span><span className="text-white"> {m.imdbRating}</span></div>}
-                      </div>
-                    </div>
-                    <p className={`text-[#8E8E93] leading-tight line-clamp-2 ${viewMode === 'big' ? 'text-[11px]' : 'text-[10px]'}`}>{m.title}</p>
-                  </button>
-                ))}
+              <div className={`poster-grid grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                {movies.map(m => <PosterCard key={m.tmdbId} item={m} showStatus={!!m.id} onOpen={() => onMovieSelect(m)} />)}
               </div>
             )}
           </div>

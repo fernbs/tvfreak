@@ -1,3 +1,5 @@
+import { RatingBadges } from './RatingBadges'
+import { localDate } from '../lib/utils'
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { Search, X, Plus, Loader2, Sparkles, ChevronDown, SlidersHorizontal } from 'lucide-react'
 import { searchTv, getDiscoverByGenres, getStreamingProviders, posterUrl, IMG_BASE, searchMovie, discoverMovies, getMovieStreamingProviders, getExternalIds, getMovieExternalIds, getRatings } from '../lib/tmdb'
@@ -76,7 +78,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
   const noQuery = !query.trim()
   const noGenreFilter = includedGenres.length === 0 && excludedGenres.length === 0
   const noProviderFilter = selectedProviders.length === 0
-  const noYearFilter = yearFilter.length !== 4
+  const generation = useRef(0)
   const hasMore = currentPage < totalPages
 
   const sortedProviders = useMemo(() => {
@@ -87,17 +89,20 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
 
   useEffect(() => {
     const providerFn = mediaMode === 'tv' ? getStreamingProviders : getMovieStreamingProviders
-    providerFn(getCountry()).then(setAvailableProviders)
+    let current = true
+    providerFn(getCountry()).then(data => { if (current) setAvailableProviders(data) }).catch(() => {})
+    return () => { current = false }
   }, [mediaMode])
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current)
 
     const hasQuery = query.trim().length > 0
-    const hasGenreFilter = includedGenres.length > 0 || excludedGenres.length > 0
-    const hasProviderFilter = selectedProviders.length > 0
-    const hasYearFilter = yearFilter.length === 4
-
+    const current = ++generation.current
+    setSearching(true)
+    setResults([])
+    setTotalPages(0)
+    setLoadingMore(false)
     debounceRef.current = setTimeout(async () => {
       setSearching(true)
       setCurrentPage(1)
@@ -107,6 +112,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
         if (mediaMode === 'tv') {
           if (hasQuery) {
             const [p1, p2] = await Promise.all([searchTv(query, 1, year), searchTv(query, 2, year)])
+            if (generation.current !== current) return
             setResults(applySort(deduped([...p1.results, ...p2.results])))
             setTotalPages(p1.totalPages)
             setCurrentPage(Math.min(2, p1.totalPages))
@@ -115,6 +121,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
               getDiscoverByGenres(includedGenres, excludedGenres, 1, sortBy, year, selectedProviders, getCountry()),
               getDiscoverByGenres(includedGenres, excludedGenres, 2, sortBy, year, selectedProviders, getCountry()),
             ])
+            if (generation.current !== current) return
             setResults(applySort(deduped([...p1.results, ...p2.results])))
             setTotalPages(p1.totalPages)
             setCurrentPage(Math.min(2, p1.totalPages))
@@ -122,6 +129,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
         } else {
           if (hasQuery) {
             const [p1, p2] = await Promise.all([searchMovie(query, 1, year), searchMovie(query, 2, year)])
+            if (generation.current !== current) return
             setResults(applySort(deduped([...p1.results, ...p2.results])))
             setTotalPages(p1.totalPages)
             setCurrentPage(Math.min(2, p1.totalPages))
@@ -130,13 +138,17 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
               discoverMovies(includedGenres, excludedGenres, 1, sortBy, year, selectedProviders, getCountry()),
               discoverMovies(includedGenres, excludedGenres, 2, sortBy, year, selectedProviders, getCountry()),
             ])
+            if (generation.current !== current) return
             setResults(applySort(deduped([...p1.results, ...p2.results])))
             setTotalPages(p1.totalPages)
             setCurrentPage(Math.min(2, p1.totalPages))
           }
         }
-      } finally { setSearching(false) }
+      } catch {
+        if (generation.current === current) toast.error('Search unavailable. Try again.')
+      } finally { if (generation.current === current) setSearching(false) }
     }, hasQuery ? 400 : 200)
+    return () => { generation.current++; if (debounceRef.current) clearTimeout(debounceRef.current) }
   }, [query, includedGenres, excludedGenres, sortBy, yearFilter, selectedProviders, mediaMode])
 
   function toggleGenre(id: number) {
@@ -155,7 +167,8 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
   }
 
   async function handleLoadMore() {
-    if (loadingMore) return
+    if (loadingMore || searching || !hasMore) return
+    const current = generation.current
     setLoadingMore(true)
     try {
       const year = yearFilter.length === 4 ? yearFilter : undefined
@@ -169,8 +182,9 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
             ? [searchFn(query, p1, year), searchFn(query, p2, year)]
             : [searchFn(query, p1, year)]
           const pages = await Promise.all(fetches)
+          if (current !== generation.current) return
           freshItems = pages.flatMap(p => p.results)
-          setResults(prev => deduped([...prev, ...freshItems]))
+          setResults(prev => applySort(deduped([...prev, ...freshItems])))
           setTotalPages(pages[0].totalPages)
           setCurrentPage(fetches.length === 2 ? p2 : p1)
         } else {
@@ -180,13 +194,15 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
                discoverFn(includedGenres, excludedGenres, p2, sortBy, year, selectedProviders, getCountry())]
             : [discoverFn(includedGenres, excludedGenres, p1, sortBy, year, selectedProviders, getCountry())]
           const pages = await Promise.all(fetches)
+          if (current !== generation.current) return
           freshItems = pages.flatMap(p => p.results)
-          setResults(prev => deduped([...prev, ...freshItems]))
+          setResults(prev => applySort(deduped([...prev, ...freshItems])))
           setTotalPages(pages[0].totalPages)
           setCurrentPage(fetches.length === 2 ? p2 : p1)
         }
       if (freshItems.length > 0) setNewItemIds(new Set(freshItems.map(r => r.id)))
-    } finally { setLoadingMore(false) }
+    } catch { if (generation.current === current) toast.error('Could not load more titles') }
+    finally { if (generation.current === current) setLoadingMore(false) }
   }
 
   handleLoadMoreRef.current = handleLoadMore
@@ -255,7 +271,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
             }
           }
         } catch { /* ignore */ }
-        ratingsFetched.current.add(key)
+        if (!cancelled) ratingsFetched.current.add(key)
         if (!cancelled) await new Promise(res => setTimeout(res, 150))
       }
     }
@@ -271,7 +287,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
     const existing = allSeries.find(s => s.tmdbId === result.id)
     if (existing) return existing
     return {
-      tmdbId: result.id,
+      tmdbId: result.id, genreIds: result.genre_ids,
       title: result.name,
       status: 'plantowatch',
       posterPath: result.poster_path,
@@ -294,7 +310,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
     const existing = allMovies.find(m => m.tmdbId === result.id)
     if (existing) return existing
     return {
-      tmdbId: result.id,
+      tmdbId: result.id, genreIds: result.genre_ids,
       title: result.name,
       status: 'plantowatch',
       posterPath: result.poster_path,
@@ -314,11 +330,11 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
     setAddingId(result.id)
     try {
       if (mediaMode === 'tv') {
-        const todayStr = new Date().toISOString().slice(0, 10)
+        const todayStr = localDate()
         await addSeries({
-          tmdbId: result.id,
+          tmdbId: result.id, genreIds: result.genre_ids,
           title: result.name,
-          status: result.first_air_date && result.first_air_date > todayStr ? 'plantowatch' : 'watching',
+          status: !result.first_air_date || result.first_air_date > todayStr ? 'plantowatch' : 'watching',
           posterPath: result.poster_path,
           overview: result.overview,
           firstAirDate: result.first_air_date,
@@ -333,11 +349,11 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
           addedAt: new Date(),
           updatedAt: new Date(),
         })
-        toast.success(`"${result.name}" added to library`)
+        toast.success(`"${result.name}" added to Watchlist`)
         onSeriesAdded()
       } else {
         await addMovie({
-          tmdbId: result.id,
+          tmdbId: result.id, genreIds: result.genre_ids,
           title: result.name,
           status: 'plantowatch',
           posterPath: result.poster_path,
@@ -350,10 +366,11 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
           addedAt: new Date(),
           updatedAt: new Date(),
         })
-        toast.success(`"${result.name}" added to watchlist`)
+        toast.success(`"${result.name}" added to Watchlist`)
         onMovieAdded()
       }
-    } finally { setAddingId(null) }
+    } catch { toast.error('Could not add this title. Refresh and retry.') }
+    finally { setAddingId(null) }
   }
 
   function applySort(items: TmdbSearchResult[]): TmdbSearchResult[] {
@@ -404,16 +421,16 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
     const inLib = libraryIds.has(r.id)
     if (inLib) {
       return (
-        <div className="absolute bottom-1.5 right-1.5 w-5 h-5 flex items-center justify-center rounded bg-[var(--color-accent)]/80">
+        <div className="absolute top-1.5 right-1.5 w-5 h-5 flex items-center justify-center rounded bg-[var(--color-accent)]/80">
           <span className="text-[9px] text-white font-bold">✓</span>
         </div>
       )
     }
     return (
       <button
-        onClick={e => { e.stopPropagation(); handleAdd(r) }}
+        aria-label={`Add ${r.name}`} onClick={e => { e.stopPropagation(); handleAdd(r) }}
         disabled={addingId === r.id}
-        className="absolute bottom-1.5 right-1.5 w-7 h-7 flex items-center justify-center rounded-lg bg-black/80 text-[var(--color-accent)] border border-white/15 active:bg-[rgba(var(--accent-rgb),0.5)] transition-colors disabled:opacity-50"
+        className="absolute top-1.5 right-1.5 w-9 h-9 flex items-center justify-center rounded-lg bg-black/80 text-[var(--color-accent)] border border-white/15 active:bg-[rgba(var(--accent-rgb),0.5)] transition-colors disabled:opacity-50"
       >
         {addingId === r.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
       </button>
@@ -449,7 +466,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
             ) : (
               <Search className="w-4 h-4 text-[#48484A] shrink-0" />
             )}
-            <input
+            <input aria-label="Search titles"
               type="text"
               value={query}
               onChange={e => setQuery(e.target.value)}
@@ -458,14 +475,14 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
               className="flex-1 bg-transparent text-[#F5F5F7] placeholder:text-[#48484A] outline-none py-[3px] min-w-0"
             />
             {query && (
-              <button onClick={() => setQuery('')} className="shrink-0 p-1">
+              <button aria-label="Clear search" onClick={() => setQuery('')} className="shrink-0 p-1">
                 <X className="w-3.5 h-3.5 text-[#48484A]" />
               </button>
             )}
           </div>
 
           {/* Filters icon button */}
-          <button
+          <button aria-label="Filter search"
             onClick={() => setShowFilterSheet(true)}
             className={`relative shrink-0 w-8 h-8 flex items-center justify-center rounded-xl border transition-colors ${
               activeFilterCount > 0
@@ -503,9 +520,9 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
         )}
 
         {/* No results */}
-        {!isLoading && visibleResults.length === 0 && query.trim() && (
+        {!isLoading && visibleResults.length === 0 && (
           <div className="flex flex-col items-center justify-center h-40 text-center px-6">
-            <p className="text-sm text-[#48484A]">No results for "{query}"</p>
+            <p className="text-sm text-[#48484A]">{query.trim() ? `No results for “${query}”` : 'No matching titles. Try changing your filters.'}</p>
           </div>
         )}
 
@@ -534,12 +551,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
                       <p className="text-sm font-medium text-[#F5F5F7] leading-snug truncate">{r.name}</p>
                       <div className="flex items-center gap-2 mt-0.5">
                         <p className="text-xs text-[#48484A]">{r.first_air_date ? (mediaMode === 'movie' ? formatAirDate(r.first_air_date) : r.first_air_date.slice(0, 4)) : 'Unknown year'}</p>
-                        {imdbRating && (
-                          <span className="text-xs"><span className="text-[var(--color-accent)]">★</span><span className="text-[#8E8E93]"> {imdbRating}</span></span>
-                        )}
-                        {rtRating && (
-                          <span className="text-xs text-[#8E8E93]">🍅 {rtRating}</span>
-                        )}
+                        <RatingBadges imdb={imdbRating} rt={rtRating} />
                       </div>
                     </div>
                   </button>
@@ -552,15 +564,15 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
 
         {/* Grid view */}
         {visibleResults.length > 0 && viewMode !== 'list' && (
-          <div className={`px-4 pt-2 pb-6 grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3 sm:grid-cols-4'}`}>
+          <div className={`poster-grid px-4 pt-2 pb-6 grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3 sm:grid-cols-4'}`}>
             {visibleResults.map(r => {
               const imdbRating = imdbMap[r.id]
               const rtRating = rtMap[r.id]
               return (
-                <button
-                  key={r.id}
+                <div className="relative" key={r.id}>
+                <button aria-label={r.name}
                   onClick={() => mediaMode === 'tv' ? onSelect(seriesForPreview(r)) : onMovieSelect(movieForPreview(r))}
-                  className="relative text-left active:opacity-70 transition-opacity"
+                  className="w-full relative text-left active:opacity-70 transition-opacity"
                   style={newItemIds.has(r.id) ? { animation: 'fadeInUp 0.35s ease both' } : undefined}
                 >
                   <div className="aspect-[2/3] rounded-2xl overflow-hidden bg-[#1C1C1E] relative">
@@ -571,23 +583,11 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
                         <span className="text-[10px] text-[#48484A] text-center">{r.name}</span>
                       </div>
                     )}
-                    {(imdbRating || rtRating) && (
-                      <div className="absolute top-1.5 left-1.5 flex flex-col gap-0.5">
-                        {imdbRating && (
-                          <div className="flex items-center px-1.5 rounded bg-black/65" style={{ height: '16px' }}>
-                            <span className="text-[10px] font-medium leading-none"><span className="text-[var(--color-accent)]">★</span><span className="text-white"> {imdbRating}</span></span>
-                          </div>
-                        )}
-                        {rtRating && (
-                          <div className="flex items-center px-1.5 rounded bg-black/65" style={{ height: '16px' }}>
-                            <span className="text-[10px] font-medium leading-none text-white">🍅 {rtRating}</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    <AddButton r={r} />
+                    <RatingBadges overlay imdb={imdbRating} rt={rtRating} />
                   </div>
                 </button>
+                <AddButton r={r} />
+                </div>
               )
             })}
           </div>
@@ -606,7 +606,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
         <>
           <div className="fixed inset-0 z-30" onClick={() => setShowFilterSheet(false)} />
           <div
-            className="fixed left-0 right-0 bottom-0 z-40 bg-[#1C1C1E] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-y-auto"
+            role="dialog" aria-modal="true" aria-label="Search filters" className="fixed left-0 right-0 bottom-0 z-40 bg-[#1C1C1E] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-y-auto"
             style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 16px)', maxHeight: '85vh' }}
           >
             {/* Header */}
@@ -619,7 +619,7 @@ export function SearchTab({ onSeriesAdded, allSeries, onSelect, allMovies, onMov
                   </button>
                 )}
                 <button
-                  onClick={() => setShowFilterSheet(false)}
+                  aria-label="Close" onClick={() => setShowFilterSheet(false)}
                   className="w-7 h-7 flex items-center justify-center rounded-full bg-white/8"
                 >
                   <X className="w-3.5 h-3.5 text-[#8E8E93]" />

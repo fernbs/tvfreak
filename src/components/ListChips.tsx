@@ -19,26 +19,40 @@ export function ListChips({ selected, onSelect }: Props) {
   const selectedRef = useRef(selected)
   selectedRef.current = selected
 
-  // Relee las listas y, si hay una elegida, sus películas
+  const revision = useRef(0)
   async function reload() {
-    const all = await getLists()
-    setLists(all)
-    const sel = selectedRef.current
-    if (sel == null) return
-    if (all.some(l => l.id === sel)) onSelect(sel, await getListItems(sel).catch(() => []))
-    else onSelect(null, [])
+    if (document.hidden) return
+    const request = ++revision.current
+    try {
+      const all = await getLists()
+      if (request !== revision.current) return
+      setLists(all)
+      const sel = selectedRef.current
+      if (sel == null) return
+      if (!all.some(l => l.id === sel)) { onSelect(null, []); return }
+      const items = await getListItems(sel)
+      if (request === revision.current) onSelect(sel,items)
+    } catch { toast.error('Could not refresh film lists') }
   }
 
   useEffect(() => {
-    getLists().then(setLists)
+    void reload()
+    document.addEventListener('visibilitychange', reload)
     window.addEventListener(LISTS_CHANGED, reload)
-    return () => window.removeEventListener(LISTS_CHANGED, reload)
+    return () => {
+      revision.current++
+      document.removeEventListener('visibilitychange', reload)
+      window.removeEventListener(LISTS_CHANGED, reload)
+    }
   }, [])
 
   async function pick(id: number) {
+    const request = ++revision.current
     if (id === selected) { onSelect(null, []); return }
-    try { onSelect(id, await getListItems(id)) }
-    catch { toast.error('Could not load the list') }
+    try {
+      const items = await getListItems(id)
+      if (request === revision.current) onSelect(id,items)
+    } catch { toast.error('Could not load the list') }
   }
 
   async function rename(l: MovieList) {

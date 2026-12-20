@@ -1,12 +1,15 @@
-import { useState, useEffect, useRef } from 'react'
+import { Related, asSeries } from './Recommendations'
+import { progressUpdate } from '../lib/progress'
+import { localDate } from '../lib/utils'
+import { useState, useEffect } from 'react'
 import { motion, AnimatePresence, useDragControls } from 'framer-motion'
 import { X, MoreHorizontal, Loader2, Calendar, CheckCircle2, Plus, Share2, Play } from 'lucide-react'
 import confetti from 'canvas-confetti'
-import { getTvDetails, getExternalIds, getRatings, getTvRecommendations, getTvSimilar, getWatchProviders, getTrailerKey, posterUrl, IMG_BASE } from '../lib/tmdb'
-import { getCountry } from '../lib/settings'
+import { getTvDetails, getExternalIds, getRatings, getWatchProviders, getTrailerKey, posterUrl, IMG_BASE } from '../lib/tmdb'
+import { getCountry, getAccentColor } from '../lib/settings'
 import { updateSeries, deleteSeries, addSeries } from '../lib/api'
-import type { Series, SeriesStatus, TmdbShowDetail, TmdbNextEpisode, TmdbSearchResult, WatchProvider } from '../types'
-import { STATUS_CONFIG } from '../types'
+import type { Series, SeriesStatus, TmdbShowDetail, TmdbNextEpisode, WatchProvider } from '../types'
+import { STATUS_CONFIG, queueConfig } from '../types'
 import { EpisodeList } from './EpisodeList'
 import { formatAirDate } from '../lib/utils'
 import { toast } from 'sonner'
@@ -16,7 +19,7 @@ function fireConfetti() {
     particleCount: 160,
     spread: 100,
     origin: { x: 0.5, y: 0.25 },
-    colors: ['#BF5AF2', '#FF0099', '#FF6600', '#FFD60A', '#00C840', '#0A84FF'],
+    colors: [getAccentColor().hex, '#FFFFFF', '#FFD60A'],
     gravity: 1.1,
     ticks: 220,
   })
@@ -29,37 +32,11 @@ interface Props {
   onSelect: (s: Series) => void
 }
 
-function recToSeries(r: TmdbSearchResult): Series {
-  return {
-    id: undefined,
-    tmdbId: r.id,
-    title: r.name,
-    status: 'plantowatch',
-    posterPath: r.poster_path ?? null,
-    overview: r.overview ?? null,
-    firstAirDate: r.first_air_date ?? null,
-    lastAirDate: null,
-    numberOfSeasons: null,
-    notes: '',
-    nextEpisodeDate: null,
-    nextEpisodeName: null,
-    imdbRating: null,
-    rtRating: null,
-    futureDates: null,
-    addedAt: new Date(),
-    updatedAt: new Date(),
-  }
-}
-
 export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
   const [minimized, setMinimized] = useState(false)
   const dragControls = useDragControls()
   const [detail, setDetail] = useState<TmdbShowDetail | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
-  const [recommendations, setRecommendations] = useState<TmdbSearchResult[]>([])
-  const [recsPage, setRecsPage] = useState(1)
-  const [loadingMoreRecs, setLoadingMoreRecs] = useState(false)
-  const [hasMoreRecs, setHasMoreRecs] = useState(false)
   const [localImdbRating, setLocalImdbRating] = useState<string | null>(null)
   const [imdbId, setImdbId] = useState<string | null>(null)
   const [rtRating, setRtRating] = useState<string | null>(null)
@@ -70,23 +47,15 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
   const [providers, setProviders] = useState<WatchProvider[]>([])
   const [watchLink, setWatchLink] = useState<string | null>(null)
   const [trailerKey, setTrailerKey] = useState<string | null>(null)
-  const recsScrollRef = useRef<HTMLDivElement>(null)
-  const recsSentinelRef = useRef<HTMLDivElement>(null)
-  const handleLoadMoreRecsRef = useRef<() => void>(() => {})
-
   useEffect(() => {
     setMinimized(false)
     if (!series) {
       setDetail(null)
       setMoreModal(false)
-      setRecommendations([])
       setLocalImdbRating(null)
       setImdbId(null)
       return
     }
-    setRecommendations([])
-    setRecsPage(1)
-    setHasMoreRecs(false)
     setLocalImdbRating(null)
     setImdbId(null)
     setRtRating(null)
@@ -97,14 +66,8 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
     setLoadingDetail(true)
     getTvDetails(series.tmdbId).then(async d => {
       setDetail(d)
+      setLoadingDetail(false)
       const updates: Partial<Series> = {}
-      if (d?.next_episode_to_air) {
-        updates.nextEpisodeDate = d.next_episode_to_air.air_date
-        updates.nextEpisodeName = d.next_episode_to_air.name
-      } else if (series.nextEpisodeDate) {
-        updates.nextEpisodeDate = null
-        updates.nextEpisodeName = null
-      }
       const ext = await getExternalIds(series.tmdbId!)
       if (ext.imdb_id) {
         setImdbId(ext.imdb_id)
@@ -113,33 +76,17 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
         if (mc) setMcRating(mc)
         if (imdb) {
           setLocalImdbRating(imdb)
-          if (series.id) updates.imdbRating = imdb
+          if (series.id && series.imdbRating !== imdb) updates.imdbRating = imdb
         }
-        if (rt && series.id) updates.rtRating = rt
+        if (rt && series.id && rt !== series.rtRating) updates.rtRating = rt
       }
       setRatingsLoaded(true)
       if (series.id && Object.keys(updates).length > 0) {
         await updateSeries(series.id, updates)
         onUpdated()
       }
-    }).finally(() => setLoadingDetail(false))
+    }).catch(() => setRatingsLoaded(true)).finally(() => setLoadingDetail(false))
 
-    Promise.all([
-      getTvRecommendations(series.tmdbId, 1),
-      getTvSimilar(series.tmdbId, 1),
-    ]).then(([recs, similar]) => {
-      const seen = new Set<number>()
-      const merged: TmdbSearchResult[] = []
-      for (const r of [...recs, ...similar]) {
-        if (r.poster_path && !seen.has(r.id)) {
-          seen.add(r.id)
-          merged.push(r)
-        }
-      }
-      setRecommendations(merged)
-      setRecsPage(1)
-      setHasMoreRecs(recs.length >= 20 || similar.length >= 20)
-    })
   }, [series?.tmdbId])
 
   useEffect(() => {
@@ -158,39 +105,30 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
 
   useEffect(() => {
     function onKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') {
+      if (series && e.key === 'Escape') {
         if (moreModal) setMoreModal(false)
         else onClose()
       }
     }
     document.addEventListener('keydown', onKey)
     return () => document.removeEventListener('keydown', onKey)
-  }, [onClose, moreModal])
-
-  useEffect(() => {
-    if (!hasMoreRecs || loadingMoreRecs) return
-    const sentinel = recsSentinelRef.current
-    const container = recsScrollRef.current
-    if (!sentinel || !container) return
-    const observer = new IntersectionObserver(
-      ([entry]) => { if (entry.isIntersecting) handleLoadMoreRecsRef.current() },
-      { root: container, rootMargin: '0px 150px 0px 0px', threshold: 0 }
-    )
-    observer.observe(sentinel)
-    return () => observer.disconnect()
-  }, [hasMoreRecs, loadingMoreRecs])
+  }, [series, onClose, moreModal])
 
   async function changeStatus(status: SeriesStatus) {
     if (!series?.id) return
-    await updateSeries(series.id, { status })
+    let saved
+    try { saved = await updateSeries(series.id, { status }) }
+    catch { toast.error('Could not save status'); return }
     if (status === 'completed') fireConfetti()
-    toast.success(`Status updated to ${STATUS_CONFIG[status].label}`)
+    toast.success(`Status updated to ${saved ? queueConfig(saved).label : STATUS_CONFIG[status].label}`)
     onUpdated()
   }
 
   async function handleRemove() {
     if (!series?.id) return
-    await deleteSeries(series.id)
+    if (!confirm(`Remove “${series.title}” and its entire watch history?`)) return
+    try { await deleteSeries(series.id) }
+    catch { toast.error('Could not remove series'); return }
     toast.success(`"${series.title}" removed from your library`)
     setMoreModal(false)
     onClose()
@@ -201,7 +139,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
     if (!series?.tmdbId) return
     setAdding(true)
     try {
-      const todayDate = new Date().toISOString().slice(0, 10)
+      const todayDate = localDate()
       const isFutureShow = !series.firstAirDate || series.firstAirDate > todayDate
       await addSeries({
         tmdbId: series.tmdbId,
@@ -215,57 +153,26 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
         notes: '',
         nextEpisodeDate: detail?.next_episode_to_air?.air_date ?? null,
         nextEpisodeName: detail?.next_episode_to_air?.name ?? null,
-        imdbRating: series.imdbRating,
+        imdbRating: localImdbRating ?? series.imdbRating,
+        genreIds: detail?.genres?.map(g => g.id),
         rtRating,
         futureDates: null,
         addedAt: new Date(),
         updatedAt: new Date(),
       })
-      toast.success(`"${series.title}" added to library`)
+      toast.success(`"${series.title}" added to Watchlist`)
       onClose()
       onUpdated()
-    } finally {
+    } catch { toast.error('Could not add series. Refresh and retry.') } finally {
       setAdding(false)
     }
   }
 
-  async function handleLoadMoreRecs() {
-    if (!series?.tmdbId || loadingMoreRecs || !hasMoreRecs) return
-    setLoadingMoreRecs(true)
-    const nextPage = recsPage + 1
-    try {
-      const [recs, similar] = await Promise.all([
-        getTvRecommendations(series.tmdbId, nextPage),
-        getTvSimilar(series.tmdbId, nextPage),
-      ])
-      setRecommendations(prev => {
-        const seen = new Set(prev.map(r => r.id))
-        const added: TmdbSearchResult[] = []
-        for (const r of [...recs, ...similar]) {
-          if (r.poster_path && !seen.has(r.id)) {
-            seen.add(r.id)
-            added.push(r)
-          }
-        }
-        return [...prev, ...added]
-      })
-      setRecsPage(nextPage)
-      setHasMoreRecs(recs.length >= 20 || similar.length >= 20)
-    } finally {
-      setLoadingMoreRecs(false)
-    }
-  }
-
-  handleLoadMoreRecsRef.current = handleLoadMoreRecs
-
   const poster = posterUrl(series?.posterPath ?? null, 'w500')
   const nextEp = detail?.next_episode_to_air as TmdbNextEpisode | null | undefined
-  const nextEpDate = nextEp?.air_date ?? (
-    series?.nextEpisodeDate && new Date(series.nextEpisodeDate) > new Date()
-      ? series.nextEpisodeDate
-      : null
-  )
-  const isComplete = series?.status === 'completed' && !nextEp
+  const nextEpDate = [nextEp?.air_date, series?.nextEpisodeDate, ...(series?.futureDates ?? [])]
+    .filter((d): d is string => !!d && d > localDate()).sort()[0]
+  const isComplete = series?.queue === 'completed' && !nextEp
   const hasUpcoming = !!nextEp
   const inLibrary = !!series?.id
   const displayImdbRating = localImdbRating ?? series?.imdbRating
@@ -273,42 +180,22 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
   const startYear = series?.firstAirDate?.slice(0, 4)
   const endYear = series?.lastAirDate?.slice(0, 4)
   const isOngoing = detail?.status === 'Returning Series' || detail?.status === 'In Production' || !!nextEp
-  const todayStr = new Date().toISOString().slice(0, 10)
-  const futureDates = (series?.futureDates ?? []).filter(d => d >= todayStr).sort()
-  const expectedFutureContent = isOngoing || futureDates.length > 0
   const dateRange = startYear
     ? isOngoing
       ? `${startYear}–present`
       : (endYear && endYear !== startYear ? `${startYear}–${endYear}` : startYear)
     : null
 
-  async function handleAllEpisodesWatched() {
-    if (!series?.id) return
-    if (series.status === 'dropped') return
-    if (expectedFutureContent) {
-      const nextDate = nextEp?.air_date ?? futureDates[0] ?? null
-      await updateSeries(series.id, {
-        status: 'plantowatch',
-        nextEpisodeDate: nextDate,
-        nextEpisodeName: nextEp?.name ?? null,
-        futureDates: futureDates.length > 0 ? futureDates : null,
-      })
-      const msg = nextEp
-        ? `All caught up on ${series.title}! Next episode: ${formatAirDate(nextEp.air_date)}`
-        : `All caught up on ${series.title}! Waiting for next season.`
-      toast.success(msg)
-    } else {
-      await updateSeries(series.id, { status: 'completed' })
-      fireConfetti()
-      toast.success(`${series.title} marked as completed!`)
-    }
-    onUpdated()
-  }
-
-  async function handleEpisodeMarked() {
-    if (!series?.id || series.status !== 'plantowatch') return
-    await updateSeries(series.id, { status: 'watching' })
-    onUpdated()
+  async function handleProgress(watched: Set<string>) {
+    if (!series?.id || !detail || series.status === 'dropped') return
+    const patch = progressUpdate(detail,watched,localDate(),series.futureDates ?? [])
+    try {
+      const saved = await updateSeries(series.id, patch)
+      if (saved ? saved.queue !== series.queue : patch.status !== series.status) {
+        if (patch.status === 'completed') fireConfetti()
+        toast.success(`${series.title} · ${saved ? queueConfig(saved).label : STATUS_CONFIG[patch.status].label}`)
+      }
+    } finally { await onUpdated() }
   }
 
   async function handleShare() {
@@ -319,14 +206,6 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
     } else {
       try { await navigator.clipboard.writeText(url); toast.success('Link copied') } catch { toast.error('Could not copy link') }
     }
-  }
-
-  async function handleSomeEpisodesUnwatched() {
-    if (!series?.id) return
-    if (series.status !== 'completed' && series.status !== 'plantowatch') return
-    await updateSeries(series.id, { status: 'watching' })
-    toast(`${series.title} moved back to watching.`)
-    onUpdated()
   }
 
   return (
@@ -363,7 +242,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
             animate={{ y: minimized ? 'calc(100% - 80px)' : 0 }}
             exit={{ y: '100%' }}
             transition={{ type: 'spring', damping: 32, stiffness: 320, mass: 0.9 }}
-            className="fixed bottom-0 left-0 right-0 h-[93dvh] bg-[#111111] rounded-t-3xl z-50 flex flex-col overflow-hidden border-t border-white/8"
+            role="dialog" aria-modal="true" aria-label={series.title} className="library-sheet fixed bottom-0 left-0 right-0 h-[93dvh] bg-[#111111] rounded-t-3xl z-50 flex flex-col overflow-hidden border-t border-white/8"
           >
             {/* Drag handle + header — full area is draggable */}
             <div
@@ -378,7 +257,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
             {/* Header */}
             <div className="flex items-center justify-between px-5 pt-1 pb-4">
               <button
-                onClick={onClose}
+                aria-label="Close" onClick={onClose}
                 className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#1C1C1E] border border-white/8 text-[#8E8E93] hover:text-[#F5F5F7] transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -386,7 +265,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
               <div className="flex items-center gap-1">
                 {series?.tmdbId && (
                   <button
-                    onClick={handleShare}
+                    aria-label="Share" onClick={handleShare}
                     className="w-8 h-8 flex items-center justify-center rounded-xl text-[#48484A] hover:text-[#8E8E93] hover:bg-[#1C1C1E] transition-colors"
                   >
                     <Share2 className="w-4 h-4" />
@@ -394,7 +273,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                 )}
                 {inLibrary && (
                   <button
-                    onClick={() => setMoreModal(true)}
+                    aria-label="Series options" onClick={() => setMoreModal(true)}
                     className="w-8 h-8 flex items-center justify-center rounded-xl text-[#48484A] hover:text-[#8E8E93] hover:bg-[#1C1C1E] transition-colors"
                   >
                     <MoreHorizontal className="w-4 h-4" />
@@ -408,7 +287,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
             <div className="flex-1 overflow-y-auto px-5 pb-8">
 
               {/* Poster + metadata */}
-              <div className="flex gap-4 mb-6">
+              <div className="sheet-title flex gap-4 mb-6">
                 <div className="w-28 shrink-0 aspect-[2/3] rounded-2xl overflow-hidden bg-[#1C1C1E]">
                   {poster ? (
                     <img src={poster} alt={series.title} className="w-full h-full object-cover" />
@@ -440,7 +319,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                           <span className="text-xs font-medium leading-none text-white">{displayImdbRating}</span>
                         </a>
                       )}
-                      {ratingsLoaded && rtRating && (
+                      {(ratingsLoaded || series.rtRating) && (rtRating || series.rtRating) && (
                         <a
                           href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(series.title)}`}
                           target="_blank"
@@ -448,7 +327,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                           className="inline-flex items-center gap-1 px-2 py-[3px] bg-white/6 border border-white/10 rounded-full active:opacity-70 transition-opacity"
                         >
                           <span className="leading-none" style={{ fontSize: '12px' }}>🍅</span>
-                          <span className="text-xs font-medium text-white leading-none">{rtRating}</span>
+                          <span className="text-xs font-medium text-white leading-none">{rtRating ?? series.rtRating}</span>
                         </a>
                       )}
                       {mcRating && (
@@ -479,14 +358,16 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                     </div>
                   )}
 
-                  {/* Status / Add to library */}
+                  {/* Status / Add to Watchlist */}
                   {inLibrary ? (
                     <div className="mt-3 flex flex-wrap gap-1.5 items-center">
                       <div
                         className="inline-flex items-center px-2.5 py-1 rounded-lg text-xs font-medium"
-                        style={{ color: STATUS_CONFIG[series.status].color, backgroundColor: STATUS_CONFIG[series.status].color + '22' }}
+                        style={{ color: queueConfig(series).color, backgroundColor: queueConfig(series).color + '22' }}
                       >
-                        {STATUS_CONFIG[series.status].label}
+                        {queueConfig(series).label}
+                        {series.progress && series.resumeSeason && series.resumeEpisode
+                          ? ` · S${series.resumeSeason} E${series.resumeEpisode} · ${Math.round(series.progress)}%` : null}
                       </div>
                       {nextEpDate && (
                         <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-[rgba(var(--accent-rgb),0.1)] text-[var(--color-accent)] border border-[rgba(var(--accent-rgb),0.15)]">
@@ -507,7 +388,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                       ) : (
                         <Plus className="w-4 h-4" />
                       )}
-                      Add to library
+                      Add to Watchlist
                     </button>
                   )}
                 </div>
@@ -537,7 +418,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                   </p>
                 </div>
               )}
-              {series.status === 'plantowatch' && inLibrary && !nextEpDate && (
+              {series.queue === 'caughtup' && inLibrary && !nextEpDate && (
                 <div
                   className="mb-5 relative overflow-hidden rounded-2xl px-5 py-4"
                   style={{
@@ -550,16 +431,16 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                     style={{ background: `radial-gradient(ellipse at 0% 60%, rgba(var(--accent-rgb),0.22) 0%, transparent 65%)` }}
                   />
                   <p className="relative text-[10px] font-bold uppercase tracking-[0.14em] mb-1" style={{ color: `rgba(var(--accent-rgb),0.65)` }}>
-                    On its way
+                    Next episode
                   </p>
                   <p className="relative text-xl font-extrabold text-[#F5F5F7] leading-tight">
-                    New episodes coming soon!
+                    No new date announced
                   </p>
                 </div>
               )}
 
               {/* "That's all, freaks." banner — only when user has marked series as completed */}
-              {series.status === 'completed' && inLibrary && (
+              {series.queue === 'completed' && inLibrary && (
                 <div
                   className="mb-5 relative overflow-hidden rounded-2xl px-5 py-4"
                   style={{
@@ -691,59 +572,23 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                 </div>
               ) : detail?.seasons && detail.seasons.length > 0 && series.id ? (
                 <div className="mb-5">
-                  <p className="text-[10px] text-[#48484A] mb-2.5 uppercase tracking-widest font-semibold">Episodes</p>
                   <EpisodeList
                     seriesId={series.id}
+                    resume={series}
+
                     tmdbId={detail.id}
                     seasons={detail.seasons}
-                    onAllEpisodesWatched={handleAllEpisodesWatched}
-                    onSomeEpisodesUnwatched={handleSomeEpisodesUnwatched}
-                    onEpisodeMarked={handleEpisodeMarked}
+                    last={detail.last_episode_to_air}
+                    onProgress={handleProgress}
                   />
                 </div>
+              ) : series.id && series.tmdbId && !detail ? (
+                <button className="mb-4 text-rose-300" onClick={() => { setLoadingDetail(true); getTvDetails(series.tmdbId!).then(setDetail).catch(() => toast.error('Unable to load episodes')).finally(() => setLoadingDetail(false)) }}>Episodes unavailable. Retry</button>
               ) : !series.tmdbId ? (
                 <p className="text-sm text-[#48484A] mb-5">No TMDB data available for episode tracking.</p>
               ) : null}
 
-              {/* Recommendations */}
-              {recommendations.length > 0 && (
-                <div className="mb-5">
-                  <p className="text-[10px] text-[#48484A] mb-2.5 uppercase tracking-widest font-semibold">
-                    More like {series.title.split(' ').slice(0, 2).join(' ')}
-                  </p>
-                  <div ref={recsScrollRef} className="flex items-start gap-2.5 overflow-x-auto pb-2" style={{ scrollbarWidth: 'none' }}>
-                    {recommendations.map(r => (
-                      <button
-                        key={r.id}
-                        onClick={() => onSelect(recToSeries(r))}
-                        className="shrink-0 w-[72px] text-left active:opacity-70 transition-opacity"
-                      >
-                        <div className="w-[72px] h-[108px] rounded-xl overflow-hidden bg-[#1C1C1E] mb-1.5 relative">
-                          <img
-                            src={posterUrl(r.poster_path, 'w185') ?? ''}
-                            alt={r.name}
-                            className="w-full h-full object-cover"
-                            loading="lazy"
-                          />
-                          {(r.vote_average ?? 0) > 0 && (
-                            <div className="absolute top-1 left-1 px-1 py-[2px] rounded bg-black/65 flex items-center gap-px">
-                              <span className="text-[var(--color-accent)] leading-none" style={{ fontSize: '9px' }}>★</span>
-                              <span className="text-white font-semibold leading-none" style={{ fontSize: '9px' }}>{r.vote_average!.toFixed(1)}</span>
-                            </div>
-                          )}
-                        </div>
-                        <p className="text-[10px] text-[#8E8E93] leading-tight line-clamp-2 text-center">{r.name}</p>
-                      </button>
-                    ))}
-                    {loadingMoreRecs && (
-                      <div className="shrink-0 flex items-center justify-center" style={{ width: 72, height: 108 }}>
-                        <Loader2 className="w-4 h-4 text-[#48484A] animate-spin" />
-                      </div>
-                    )}
-                    {hasMoreRecs && <div ref={recsSentinelRef} className="shrink-0 w-4" />}
-                  </div>
-                </div>
-              )}
+              {!!series.tmdbId && <Related kind="tv" id={series.tmdbId} onSelect={r=>onSelect(asSeries(r))}/>}
 
             </div>
           </motion.div>
@@ -755,11 +600,11 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
-                className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-4"
+                role="dialog" aria-modal="true" aria-label="Change series status" className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-4"
               >
                 <div
                   className="absolute inset-0 bg-black/65 backdrop-blur-sm"
-                  onClick={() => setMoreModal(false)}
+                  data-dismiss onClick={() => setMoreModal(false)}
                 />
                 <motion.div
                   initial={{ y: 20, opacity: 0 }}
@@ -771,6 +616,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                   <h3 className="text-sm font-semibold text-[#F5F5F7] truncate mb-4">{series.title}</h3>
 
                   <p className="text-[10px] text-[#48484A] uppercase tracking-widest mb-2 font-semibold">Change status</p>
+                  <p className="mb-3 text-xs text-[#a4a6b6]">Your progress determines where this series appears. Unstarted series stay in Watchlist.</p>
                   <div className="flex flex-wrap gap-1.5 mb-4">
                     {(Object.entries(STATUS_CONFIG) as [SeriesStatus, (typeof STATUS_CONFIG)[SeriesStatus]][]).map(([status, cfg]) => (
                       <button
@@ -799,7 +645,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                   </button>
 
                   <button
-                    onClick={() => setMoreModal(false)}
+                    data-dismiss onClick={() => setMoreModal(false)}
                     className="w-full px-4 py-2.5 text-[#48484A] hover:text-[#8E8E93] text-sm font-medium rounded-2xl hover:bg-white/4 transition-colors mt-2"
                   >
                     Cancel

@@ -2,8 +2,8 @@ import { useState, useEffect } from 'react'
 import { Loader2 } from 'lucide-react'
 import { getAppStats } from '../lib/api'
 import type { AppStats } from '../lib/api'
-import type { Series, Movie, SeriesStatus, MovieStatus } from '../types'
-import { STATUS_CONFIG, MOVIE_STATUS_CONFIG } from '../types'
+import type { Series, Movie } from '../types'
+import { queueConfig, queueOf } from '../types'
 
 interface Props {
   allSeries: Series[]
@@ -140,7 +140,7 @@ export function StatsTab({ allSeries, allMovies }: Props) {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    getAppStats().then(setStats).finally(() => setLoading(false))
+    getAppStats().then(setStats).catch(() => setStats(null)).finally(() => setLoading(false))
   }, [])
 
   const totalSeries = allSeries.length
@@ -148,33 +148,18 @@ export function StatsTab({ allSeries, allMovies }: Props) {
   const totalEpisodes = stats?.totalEpisodes ?? 0
   const totalHours = Math.round(totalEpisodes * 45 / 60)
 
-  const seriesByStatus: Record<SeriesStatus, number> = {
-    watching:    allSeries.filter(s => s.status === 'watching').length,
-    completed:   allSeries.filter(s => s.status === 'completed').length,
-    dropped:     allSeries.filter(s => s.status === 'dropped').length,
-    plantowatch: allSeries.filter(s => s.status === 'plantowatch').length,
+  function segments(items: (Series | Movie)[]) {
+    const groups = new Map<string, DonutSegment>()
+    for (const item of items) {
+      const config = queueConfig(item)
+      const group = groups.get(config.label) ?? { ...config, count: 0 }
+      group.count++
+      groups.set(config.label, group)
+    }
+    return [...groups.values()].sort((a,b) => b.count - a.count)
   }
-
-  const moviesByStatus: Record<MovieStatus, number> = {
-    completed:   allMovies.filter(m => m.status === 'completed').length,
-    dropped:     allMovies.filter(m => m.status === 'dropped').length,
-    plantowatch: allMovies.filter(m => m.status === 'plantowatch').length,
-  }
-
-  const statusOrder: SeriesStatus[] = ['watching', 'completed', 'plantowatch', 'dropped']
-  const movieStatusOrder: MovieStatus[] = ['completed', 'plantowatch', 'dropped']
-
-  const seriesDonutData: DonutSegment[] = statusOrder.map(s => ({
-    color: STATUS_CONFIG[s].color,
-    count: seriesByStatus[s],
-    label: STATUS_CONFIG[s].label,
-  }))
-
-  const movieDonutData: DonutSegment[] = movieStatusOrder.map(s => ({
-    color: MOVIE_STATUS_CONFIG[s].color,
-    count: moviesByStatus[s],
-    label: MOVIE_STATUS_CONFIG[s].label,
-  }))
+  const seriesDonutData = segments(allSeries)
+  const movieDonutData = segments(allMovies)
 
   const streak = stats ? computeStreak(stats.activityByDate) : { current: 0, longest: 0 }
   const weeks = stats ? buildWeeks(stats.activityByDate) : []
@@ -183,22 +168,24 @@ export function StatsTab({ allSeries, allMovies }: Props) {
   const maxBar = Math.max(...monthlyBars.map(b => b.count), 1)
 
   return (
-    <div className="flex flex-col h-full">
+    <div className="narrow flex flex-col h-full">
       <div className="flex-1 overflow-y-auto overscroll-contain px-4 pb-8 pt-2 min-h-0">
         {loading ? (
           <div className="flex items-center justify-center h-40">
             <Loader2 className="w-6 h-6 text-[#48484A] animate-spin" />
           </div>
+        ) : !stats ? (
+          <button className="p-4" onClick={() => { setLoading(true); getAppStats().then(setStats).catch(() => setStats(null)).finally(() => setLoading(false)) }}>Stats unavailable. Retry</button>
         ) : (
           <div className="space-y-4 pt-1">
 
             {/* Key numbers */}
             <div className="grid grid-cols-2 gap-3">
               {[
-                { value: totalSeries, label: 'Series', sub: `${seriesByStatus.watching} watching` },
-                { value: totalMovies, label: 'Films', sub: `${moviesByStatus.completed} watched` },
+                { value: totalSeries, label: 'Series', sub: `${allSeries.filter(s => queueOf(s) === 'watching').length} watching` },
+                { value: totalMovies, label: 'Films', sub: `${allMovies.filter(m => queueOf(m) === 'completed').length} watched` },
                 { value: totalEpisodes.toLocaleString(), label: 'Episodes' },
-                { value: `${totalHours.toLocaleString()}h`, label: 'Watch time' },
+                { value: `${totalHours.toLocaleString()}h`, label: 'Est. watch time', sub: '45 min per episode' },
               ].map(({ value, label, sub }) => (
                 <div key={label} className="bg-[#111111] rounded-2xl p-4 border border-white/7">
                   <p className="text-2xl font-bold text-[#F5F5F7] tabular-nums leading-none">{value}</p>
@@ -286,7 +273,7 @@ export function StatsTab({ allSeries, allMovies }: Props) {
                 <div className="overflow-x-auto" style={{ scrollbarWidth: 'none' }}>
                   <div style={{ minWidth: `${weeks.length * 12}px` }}>
                     <div className="flex mb-1" style={{ gap: '2px' }}>
-                      {weeks.map((week, i) => {
+                      {weeks.map((_, i) => {
                         const label = monthLabels.find(m => m.colIndex === i)
                         return (
                           <div key={i} style={{ width: 10, flexShrink: 0 }}>

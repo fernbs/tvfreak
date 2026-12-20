@@ -26,7 +26,10 @@ export function AddToList({ tmdbId, title, releaseDate, posterPath, overview, im
   async function toggleOpen() {
     const next = !open
     setOpen(next)
-    if (next) setLists(await getLists(tmdbId))
+    if (next) {
+      try { setLists(await getLists(tmdbId)) }
+      catch { setOpen(false); toast.error('Could not load film lists') }
+    }
   }
 
   async function add(list: MovieList) {

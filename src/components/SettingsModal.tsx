@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
-import { X, ChevronDown } from 'lucide-react'
+import { TVFreakIcon } from './TVFreakIcon'
+import { Check, X, ChevronDown } from 'lucide-react'
 import { getCountry, setCountry, COUNTRIES, getDefaultProviders, setDefaultProviders, ACCENT_COLORS, getAccentColor, applyAccentColor } from '../lib/settings'
 import { getStreamingProviders, IMG_BASE } from '../lib/tmdb'
 import type { WatchProvider } from '../types'
@@ -16,7 +17,9 @@ export function SettingsModal({ onClose }: Props) {
   const [accentHex, setAccentHex] = useState(() => getAccentColor().hex)
 
   useEffect(() => {
-    getStreamingProviders(country).then(setAvailableProviders)
+    let current = true
+    getStreamingProviders(country).then(data => { if (current) setAvailableProviders(data) }).catch(() => {})
+    return () => { current = false }
   }, [country])
 
   function handleCountryChange(code: string) {
@@ -50,8 +53,8 @@ export function SettingsModal({ onClose }: Props) {
         animate={{ y: 0 }}
         exit={{ y: '100%' }}
         transition={{ type: 'spring', damping: 32, stiffness: 320, mass: 0.9 }}
-        className="fixed bottom-0 left-0 right-0 bg-[#111111] rounded-t-3xl z-50 border-t border-white/10"
-        style={{ paddingBottom: '1.5rem' }}
+        role="dialog" aria-modal="true" aria-label="Settings" className="fixed bottom-0 left-0 right-0 bg-[#111111] rounded-t-3xl z-50 border-t border-white/10"
+        style={{ paddingBottom: '1.5rem', maxHeight:'94dvh', overflowY:'auto' }}
       >
         {/* Handle */}
         <div className="flex justify-center pt-3 pb-1">
@@ -62,7 +65,7 @@ export function SettingsModal({ onClose }: Props) {
         <div className="flex items-center justify-between px-5 pt-2 pb-5">
           <h2 className="text-base font-semibold text-[#F5F5F7]">Settings</h2>
           <button
-            onClick={onClose}
+            aria-label="Close" onClick={onClose}
             className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#1C1C1E] border border-white/8 text-[#8E8E93] hover:text-[#F5F5F7] transition-colors"
           >
             <X className="w-4 h-4" />
@@ -72,37 +75,31 @@ export function SettingsModal({ onClose }: Props) {
         {/* Content */}
         <div className="px-5 pb-4 space-y-5">
 
-          {/* Accent colour */}
-          <div>
-            <p className="text-[10px] text-[#48484A] uppercase tracking-widest font-semibold mb-3">Accent colour</p>
-            <div className="flex gap-3 flex-wrap">
+          <section className="theme-picker" aria-label="Accent colour">
+            <div className="theme-preview">
+              <TVFreakIcon size={40}/>
+              <div><small>Accent colour</small><strong>{ACCENT_COLORS.find(c => c.hex === accentHex)?.name}</strong></div>
+              {accentHex !== ACCENT_COLORS[0].hex &&
+                <button onClick={() => { applyAccentColor(ACCENT_COLORS[0]); setAccentHex(ACCENT_COLORS[0].hex) }}>Reset</button>}
+            </div>
+            <div className="swatches">
               {ACCENT_COLORS.map(color => (
-                <button
-                  key={color.hex}
-                  onClick={() => {
-                    applyAccentColor(color)
-                    setAccentHex(color.hex)
-                  }}
-                  className="w-8 h-8 rounded-full transition-all"
-                  style={{
-                    backgroundColor: color.hex,
-                    boxShadow: accentHex === color.hex
-                      ? `0 0 0 2px #111111, 0 0 0 4px ${color.hex}`
-                      : 'none',
-                    transform: accentHex === color.hex ? 'scale(1.15)' : 'scale(1)',
-                  }}
-                  title={color.name}
-                />
+                <button key={color.hex} title={color.name} aria-label={color.name}
+                  aria-pressed={accentHex === color.hex}
+                  onClick={() => { applyAccentColor(color); setAccentHex(color.hex) }}>
+                  <span style={{ backgroundColor: color.hex }}>
+                    {accentHex === color.hex && <Check size={18} strokeWidth={3}/>}
+                  </span>
+                </button>
               ))}
             </div>
-          </div>
-
+          </section>
           <div>
             <p className="text-[10px] text-[#48484A] uppercase tracking-widest font-semibold mb-1.5">Your country</p>
             <p className="text-xs text-[#8E8E93] mb-3">Used to show streaming platforms available in your region.</p>
             <div className="relative">
               <select
-                value={country}
+                aria-label="Your country" value={country}
                 onChange={e => handleCountryChange(e.target.value)}
                 style={{ fontSize: 16 }}
                 className="w-full bg-[#1C1C1E] border border-white/8 rounded-2xl px-4 pr-10 py-3 text-sm text-[#F5F5F7] outline-none appearance-none focus:border-white/20 transition-colors"

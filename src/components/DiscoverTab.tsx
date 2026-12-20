@@ -1,6 +1,9 @@
+import { RatingBadges } from './RatingBadges'
+import { ForYou, useExcluded } from './Recommendations'
+import { localDate } from '../lib/utils'
 import { useState, useRef, useEffect, useMemo, useCallback } from 'react'
 import { motion, useMotionValue, useTransform, animate } from 'framer-motion'
-import { X, Check, Loader2, ChevronLeft, Sparkles } from 'lucide-react'
+import { X, Check, Loader2, ChevronLeft, Sparkles, SlidersHorizontal } from 'lucide-react'
 import { getDiscoverByGenres, discoverMovies, getNowPlayingMovieIds, getStreamingProviders, getMovieStreamingProviders, posterUrl, IMG_BASE } from '../lib/tmdb'
 import { getDefaultProviders, getCountry } from '../lib/settings'
 import { addSeries, addMovie } from '../lib/api'
@@ -29,6 +32,7 @@ interface Props {
 // ── Swipe card ──────────────────────────────────────────────────────────────
 
 interface SwipeCardProps {
+  kind: 'tv' | 'movie'
   card: TmdbSearchResult
   isTop: boolean
   stackIndex: number
@@ -37,7 +41,7 @@ interface SwipeCardProps {
   onReady?: (flyOut: (dir: 'left' | 'right') => void) => void
 }
 
-function SwipeCard({ card, isTop, stackIndex, inCinema, onDecide, onReady }: SwipeCardProps) {
+function SwipeCard({ kind, card, isTop, stackIndex, inCinema, onDecide, onReady }: SwipeCardProps) {
   const x = useMotionValue(0)
   const rotate = useTransform(x, [-260, 260], [-14, 14])
   const likeOpacity = useTransform(x, [30, 110], [0, 1])
@@ -95,12 +99,7 @@ function SwipeCard({ card, isTop, stackIndex, inCinema, onDecide, onReady }: Swi
           {card.first_air_date && (
             <span className="text-sm text-[#8E8E93]">{card.first_air_date.slice(0, 4)}</span>
           )}
-          {(card.vote_average ?? 0) > 0 && (
-            <span className="text-sm font-medium">
-              <span className="text-[var(--color-accent)]">★</span>
-              <span className="text-white"> {card.vote_average!.toFixed(1)}</span>
-            </span>
-          )}
+          {isTop && <RatingBadges kind={kind} id={card.id}/>}
           {inCinema && (
             <span className="text-[10px] font-semibold py-0.5 px-2 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30">
               In cinema
@@ -146,12 +145,12 @@ function SectionLabel({ children }: { children: React.ReactNode }) {
 // ── Main component ──────────────────────────────────────────────────────────
 
 export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded }: Props) {
-  const [phase, setPhase] = useState<'setup' | 'swiping'>('setup')
+  const [phase, setPhase] = useState<'personal' | 'setup' | 'swiping'>('personal')
   const [mediaMode, setMediaMode] = useState<'tv' | 'movie'>('tv')
   const [genreStates, setGenreStates] = useState<Record<number, GenreState>>({})
   const [minRating, setMinRating] = useState<number | null>(null)
   const [yearFilter, setYearFilter] = useState('')
-  const [newOnly, setNewOnly] = useState(false)
+  const [newOnly, setNewOnly] = useState(true)
 
   // Provider state (per-session, pre-seeded from settings defaults)
   const [availableProviders, setAvailableProviders] = useState<WatchProvider[]>([])
@@ -180,6 +179,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
   const libraryIdsRef = useRef(new Set<number>())
   const topCardFlyOut = useRef<((dir: 'left' | 'right') => void) | null>(null)
 
+  const excluded=useExcluded(mediaMode)
   const genres = mediaMode === 'tv' ? TV_GENRES : MOVIE_GENRES
 
   const includedGenres = useMemo(
@@ -193,17 +193,22 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
 
   // Load providers when mediaMode changes, seeding selection from settings each time
   useEffect(() => {
+    if(phase !== 'setup') return
+    let current=true
     const country = getCountry()
     setLoadingProviders(true)
     const fetchFn = mediaMode === 'tv' ? getStreamingProviders : getMovieStreamingProviders
     fetchFn(country)
       .then(providers => {
+        if (!current) return
         setAvailableProviders(providers)
         const available = new Set(providers.map(p => p.provider_id))
         setSelectedProviders(getDefaultProviders().filter(id => available.has(id)))
       })
-      .finally(() => setLoadingProviders(false))
-  }, [mediaMode])
+      .catch(()=>{if(current)setAvailableProviders([])})
+      .finally(() => {if(current)setLoadingProviders(false)})
+    return ()=>{current=false}
+  }, [mediaMode,phase])
 
   // Keep library ID ref current
   useEffect(() => {
@@ -219,7 +224,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
   function filterFresh(results: TmdbSearchResult[]): TmdbSearchResult[] {
     return results.filter(r => {
       if (!r.poster_path || seenIds.current.has(r.id)) return false
-      if (newOnlyRef.current && libraryIdsRef.current.has(r.id)) return false
+      if (newOnlyRef.current && (libraryIdsRef.current.has(r.id) || excluded.has(r.id))) return false
       seenIds.current.add(r.id)
       return true
     })
@@ -254,7 +259,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
       fetchPageRef.current = (page < p2 ? p2 : page) + 1
       const fresh = filterFresh(results.flatMap(r => r.results))
       setQueue(prev => [...prev, ...fresh])
-    } finally {
+    } catch { toast.error('Could not get more results. Retry the filters.') } finally {
       fetchingRef.current = false
       setFetching(false)
     }
@@ -304,7 +309,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
       if (mediaMode === 'movie' && selectedProviders.length === 0) {
         getNowPlayingMovieIds(region).then(setNowPlayingIds)
       }
-    } finally {
+    } catch { toast.error('Could not load results. Try again.'); setPhase('setup') } finally {
       fetchingRef.current = false
       setFetching(false)
     }
@@ -323,15 +328,15 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
       } else {
         try {
           if (activeModeRef.current === 'tv') {
-            const todayStr = new Date().toISOString().slice(0, 10)
+            const todayStr = localDate()
             await addSeries({
-              tmdbId: card.id,
+              tmdbId: card.id, genreIds: card.genre_ids,
               title: card.name,
-              status: card.first_air_date && card.first_air_date > todayStr ? 'plantowatch' : 'watching',
+              status: !card.first_air_date || card.first_air_date > todayStr ? 'plantowatch' : 'watching',
               posterPath: card.poster_path ?? null, overview: card.overview ?? null,
               firstAirDate: card.first_air_date ?? null, lastAirDate: null,
               numberOfSeasons: null, notes: '', nextEpisodeDate: null, nextEpisodeName: null,
-              imdbRating: (card.vote_average ?? 0) > 0 ? card.vote_average!.toFixed(1) : null,
+              imdbRating: null,
               rtRating: null,
               futureDates: null, addedAt: new Date(), updatedAt: new Date(),
             })
@@ -339,7 +344,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
             onSeriesAdded()
           } else {
             await addMovie({
-              tmdbId: card.id, title: card.name, status: 'plantowatch',
+              tmdbId: card.id, genreIds: card.genre_ids, title: card.name, status: 'plantowatch',
               posterPath: card.poster_path ?? null, overview: card.overview ?? null,
               releaseDate: card.first_air_date ?? null, runtime: null, notes: '',
               imdbRating: null,
@@ -350,7 +355,8 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
             onMovieAdded()
           }
         } catch {
-          toast.error('Could not add — try again')
+          setQueue(prev=>[card,...prev])
+          toast.error('Could not add. Try again.')
         }
       }
     }
@@ -381,9 +387,19 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
 
   // ── Setup screen ─────────────────────────────────────────────────────────
 
+  if (phase === 'personal') return (
+    <div className="h-full overflow-y-auto px-4 pb-8">
+      <ForYou/>
+      <button className="filters-entry" onClick={()=>setPhase('setup')}>
+        <SlidersHorizontal size={17}/>Browse by genre, year or platform
+      </button>
+    </div>
+  )
+
   if (phase === 'setup') {
     return (
-      <div className="flex flex-col h-full bg-black">
+      <div className="narrow flex flex-col h-full bg-black">
+        <button className="filters-entry" onClick={()=>setPhase('personal')}><ChevronLeft size={17}/>For you</button>
         {/* TV / Movie toggle */}
         <div className="shrink-0 px-4 pb-3 pt-2 bg-black">
           <div className="flex bg-white/5 rounded-2xl p-1 gap-1">
@@ -438,7 +454,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
                       : 'bg-[#1C1C1E] text-[#8E8E93] border-white/8 active:bg-[#2C2C2E]'
                   }`}
                 >
-                  {opt.value == null ? 'Any' : <><span className="text-[10px]">★</span> {opt.label}</>}
+                  {opt.value == null ? 'Any' : <><span className="text-[10px]">TMDB</span> {opt.label}</>}
                 </button>
               ))}
             </div>
@@ -528,10 +544,10 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
   // ── Swiping screen ────────────────────────────────────────────────────────
 
   return (
-    <div className="flex flex-col h-full bg-black">
+    <div className="narrow flex flex-col h-full bg-black">
       <div className="shrink-0 flex items-center justify-between px-4 py-2">
         <button
-          onClick={() => setPhase('setup')}
+          aria-label="Back to filters" onClick={() => setPhase('setup')}
           className="w-8 h-8 flex items-center justify-center rounded-xl bg-[#1C1C1E] border border-white/8 text-[#8E8E93]"
         >
           <ChevronLeft className="w-4 h-4" />
@@ -566,7 +582,7 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
             const stackIndex = 2 - i
             const isTop = stackIndex === 0
             return (
-              <SwipeCard
+              <SwipeCard kind={activeModeRef.current}
                 key={card.id}
                 card={card}
                 isTop={isTop}
@@ -583,13 +599,13 @@ export function DiscoverTab({ allSeries, allMovies, onSeriesAdded, onMovieAdded 
       {!isEmpty && (
         <div className="shrink-0 flex items-center justify-center gap-10 px-4 pb-5">
           <button
-            onClick={() => topCardFlyOut.current?.('left')}
+            aria-label="Skip" onClick={() => topCardFlyOut.current?.('left')}
             className="w-[62px] h-[62px] rounded-full bg-[#1C1C1E] border border-white/10 flex items-center justify-center active:scale-95 transition-transform shadow-xl"
           >
             <X className="w-7 h-7 text-rose-400" strokeWidth={2} />
           </button>
           <button
-            onClick={() => topCardFlyOut.current?.('right')}
+            aria-label="Save to Watchlist" onClick={() => topCardFlyOut.current?.('right')}
             className="w-[62px] h-[62px] rounded-full bg-[#1C1C1E] border border-white/10 flex items-center justify-center active:scale-95 transition-transform shadow-xl"
           >
             <Check className="w-7 h-7 text-emerald-400" strokeWidth={2} />

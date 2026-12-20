@@ -1,3 +1,8 @@
+export function localDate(date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth()+1)}-${pad(date.getDate())}`
+}
+
 export function formatAirDate(dateStr: string | null | undefined): string {
   if (!dateStr) return ''
   const date = new Date(dateStr + 'T00:00:00')
@@ -22,9 +27,9 @@ export function formatAirDate(dateStr: string | null | undefined): string {
 }
 
 export function isReleased(airDate: string | null | undefined): boolean {
-  if (!airDate) return true
+  if (!airDate) return false
   const date = new Date(airDate + 'T00:00:00')
-  if (isNaN(date.getTime())) return true
+  if (isNaN(date.getTime()) || localDate(date) !== airDate) return false
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   return date <= today

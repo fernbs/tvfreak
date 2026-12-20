@@ -1,34 +1,64 @@
 interface Env {
   DB: D1Database
+  LIBRARY_TOKEN?: string
 }
 
 const ALLOWED_SERIES_FIELDS = new Set([
-  'tmdbId', 'title', 'status', 'posterPath', 'overview',
+  'genreIds', 'tmdbId', 'title', 'status', 'posterPath', 'overview',
   'firstAirDate', 'lastAirDate', 'numberOfSeasons', 'notes',
   'addedAt', 'updatedAt', 'nextEpisodeDate', 'nextEpisodeName', 'imdbRating', 'futureDates', 'rtRating',
 ])
 
 const ALLOWED_MOVIE_FIELDS = new Set([
-  'tmdbId', 'title', 'status', 'posterPath', 'overview',
+  'genreIds', 'tmdbId', 'title', 'status', 'posterPath', 'overview',
   'releaseDate', 'runtime', 'notes', 'addedAt', 'updatedAt', 'imdbRating', 'rtRating',
 ])
 
-const STATUS_PRIORITY: Record<string, number> = {
-  watching: 3,
-  completed: 2,
-  dropped: 1,
-  plantowatch: 0,
+// Legacy databases received some columns manually, before migration tracking.
+const prepared = new WeakMap<D1Database, Promise<void>>()
+function ensureSchema(db: D1Database) {
+  let pending = prepared.get(db)
+  if (!pending) {
+    pending = (async () => {
+      for (const [table, columns] of [
+        ['series', ['nextEpisodeDate', 'nextEpisodeName', 'imdbRating', 'futureDates', 'rtRating']],
+        ['movies', ['imdbRating', 'rtRating']],
+      ] as const) {
+        const { results } = await db.prepare(`PRAGMA table_info(${table})`).all()
+        for (const column of columns) {
+          if (results.some(r => r.name === column)) continue
+          try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`).run() }
+          catch (error) { if (!String(error).includes('duplicate column')) throw error }
+        }
+      }
+    })().catch(error => { prepared.delete(db); throw error })
+    prepared.set(db, pending)
+  }
+  return pending
+}
+
+function validTitle(body: Record<string, unknown>, movie: boolean) {
+  return typeof body.title === 'string' && body.title.trim() &&
+    (body.tmdbId == null || (Number.isSafeInteger(body.tmdbId) && Number(body.tmdbId) > 0)) &&
+    (body.status == null || ['completed','plantowatch','dropped', ...(movie ? [] : ['watching'])].includes(String(body.status)))
+}
+
+function validEpisode(ep: { seasonNumber: number; episodeNumber: number }) {
+  return ep && Number.isSafeInteger(ep.seasonNumber) && ep.seasonNumber > 0 &&
+    Number.isSafeInteger(ep.episodeNumber) && ep.episodeNumber > 0
 }
 
 function corsHeaders(origin: string) {
   const allowed =
-    origin === 'https://fernbs.github.io' || origin.startsWith('http://localhost')
+    origin === 'https://fernbs.github.io' || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)
       ? origin
       : 'https://fernbs.github.io'
   return {
+    'Vary': 'Origin',
+    'Cache-Control': 'no-store',
     'Access-Control-Allow-Origin': allowed,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
   }
 }
 
@@ -52,11 +82,38 @@ export default {
     }
 
     try {
+      if (origin && origin !== cors['Access-Control-Allow-Origin']) return json({ error: 'Origin not allowed' }, 403, cors)
+      if (env.LIBRARY_TOKEN && request.headers.get('Authorization') !== 'Bearer ' + env.LIBRARY_TOKEN) {
+        return json({ error: 'Library access required' }, 401, cors)
+      }
+      await ensureSchema(env.DB)
+      if (path === '/api/taste' && method === 'GET') {
+        const { results } = await env.DB.prepare('SELECT * FROM tv_taste ORDER BY updatedAt DESC').all()
+        return json(results.map(row => ({...row, genreIds: JSON.parse(String(row.genreIds))})),200,cors)
+      }
+      if (path === '/api/taste' && method === 'POST') {
+        const body = await request.json() as Record<string, unknown>
+        const {kind, tmdbId, signal, title, genreIds} = body
+        if ((kind !== 'tv' && kind !== 'movie') || !Number.isSafeInteger(tmdbId) || Number(tmdbId) < 1)
+          return json({error:'Invalid title'},400,cors)
+        if (signal === 'clear') {
+          await env.DB.prepare('DELETE FROM tv_taste WHERE kind=? AND tmdbId=?').bind(kind,tmdbId).run()
+        } else {
+          if ((signal !== 'more' && signal !== 'less' && signal !== 'seen') ||
+            typeof title !== 'string' || !title.trim() || title.length > 500 ||
+            !Array.isArray(genreIds) || genreIds.length > 50 || !genreIds.every(Number.isSafeInteger))
+            return json({error:'Invalid preference'},400,cors)
+          await env.DB.prepare(`INSERT INTO tv_taste(kind,tmdbId,signal,title,genreIds,updatedAt) VALUES (?,?,?,?,?,?)
+            ON CONFLICT(kind,tmdbId) DO UPDATE SET signal=excluded.signal, title=excluded.title,
+            genreIds=excluded.genreIds, updatedAt=excluded.updatedAt`)
+            .bind(kind,tmdbId,signal,title,JSON.stringify(genreIds),new Date().toISOString()).run()
+        }
+        return json({ok:true},200,cors)
+      }
       // GET /api/series
       if (path === '/api/series' && method === 'GET') {
-        await ensureSeries()
         const { results } = await env.DB.prepare(
-          'SELECT * FROM series ORDER BY title ASC'
+          'SELECT * FROM tv_series_queue ORDER BY title ASC'
         ).all()
         return json(results, 200, cors)
       }
@@ -83,7 +140,8 @@ export default {
 
         const byTitle = new Map<string, typeof results>()
         for (const s of results) {
-          const key = (s.title as string).toLowerCase().replace(/[^a-z0-9]/g, '')
+          const key = (s.title as string).normalize('NFC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')
+          if (!key) continue
           if (!byTitle.has(key)) byTitle.set(key, [])
           byTitle.get(key)!.push(s)
         }
@@ -97,7 +155,7 @@ export default {
           if (!seenKeys.has(key)) { seenKeys.add(key); groups.push({ series: items, reason: 'Same TMDB ID' }) }
         }
         for (const [, items] of byTitle) {
-          if (items.length < 2) continue
+          if (items.length < 2 || new Set(items.map(i => i.tmdbId).filter(Boolean)).size > 1) continue
           const key = items.map(i => i.id).sort().join(',')
           if (!seenKeys.has(key)) { seenKeys.add(key); groups.push({ series: items, reason: 'Similar title' }) }
         }
@@ -108,72 +166,31 @@ export default {
       // POST /api/series/resolve-duplicate
       if (path === '/api/series/resolve-duplicate' && method === 'POST') {
         const body = await request.json() as { keepId: number; removeId: number }
-        // Transfer watched episodes from removed series to kept series before deleting
-        await env.DB.prepare(
-          `INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
-           SELECT ?, seasonNumber, episodeNumber, watchedAt FROM watchedEpisodes WHERE seriesId = ?`
-        ).bind(body.keepId, body.removeId).run()
-        await env.DB.prepare('DELETE FROM watchedEpisodes WHERE seriesId = ?').bind(body.removeId).run()
-        await env.DB.prepare('DELETE FROM series WHERE id = ?').bind(body.removeId).run()
+        const { keepId, removeId } = body
+        if (!Number.isSafeInteger(keepId) || !Number.isSafeInteger(removeId) || keepId === removeId)
+          return json({ error: 'Choose two different titles' }, 400, cors)
+        const exists = 'EXISTS (SELECT 1 FROM series WHERE id = ?)'
+        const results = await env.DB.batch([
+          env.DB.prepare(`INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
+            SELECT ?, seasonNumber, episodeNumber, watchedAt FROM watchedEpisodes WHERE seriesId = ? AND ${exists} AND ${exists}`)
+            .bind(keepId, removeId, keepId, removeId),
+          env.DB.prepare(`UPDATE series SET notes = trim(notes || char(10) || (SELECT notes FROM series WHERE id = ?))
+            WHERE id = ? AND (SELECT notes FROM series WHERE id = ?) NOT IN ('',notes)`).bind(removeId,keepId,removeId),
+          env.DB.prepare(`DELETE FROM watchedEpisodes WHERE seriesId = ? AND ${exists} AND ${exists}`).bind(removeId, keepId, removeId),
+          env.DB.prepare(`DELETE FROM series WHERE id = ? AND ${exists}`).bind(removeId,keepId),
+        ])
+        if (!results[3].meta.changes) return json({ error: 'Title missing' }, 404, cors)
         return json({ ok: true }, 200, cors)
-      }
-
-      // POST /api/series/deduplicate
-      if (path === '/api/series/deduplicate' && method === 'POST') {
-        const { results } = await env.DB.prepare(
-          'SELECT * FROM series ORDER BY id ASC'
-        ).all()
-
-        type SeriesRow = { id: number; status: string; posterPath: unknown; tmdbId: unknown }
-        const seen = new Map<string, SeriesRow>()
-        const toDelete: number[] = []
-
-        for (const s of results) {
-          const key = (s.title as string).toLowerCase().trim()
-          const id = s.id as number
-          const current: SeriesRow = { id, status: s.status as string, posterPath: s.posterPath, tmdbId: s.tmdbId }
-          const existing = seen.get(key)
-
-          if (!existing) {
-            seen.set(key, current)
-          } else {
-            const existingPriority = STATUS_PRIORITY[existing.status] ?? 0
-            const currentPriority = STATUS_PRIORITY[current.status] ?? 0
-
-            let keepExisting: boolean
-            if (existingPriority !== currentPriority) {
-              keepExisting = existingPriority > currentPriority
-            } else {
-              const existingScore = (existing.posterPath ? 1 : 0) + (existing.tmdbId ? 1 : 0)
-              const currentScore = (current.posterPath ? 1 : 0) + (current.tmdbId ? 1 : 0)
-              keepExisting = existingScore >= currentScore
-            }
-
-            if (keepExisting) {
-              toDelete.push(id)
-            } else {
-              toDelete.push(existing.id)
-              seen.set(key, current)
-            }
-          }
-        }
-
-        for (const id of toDelete) {
-          await env.DB.prepare('DELETE FROM watchedEpisodes WHERE seriesId = ?').bind(id).run()
-          await env.DB.prepare('DELETE FROM series WHERE id = ?').bind(id).run()
-        }
-
-        return json({ deleted: toDelete.length }, 200, cors)
       }
 
       // POST /api/series
       if (path === '/api/series' && method === 'POST') {
-        await ensureSeries()
         const body = await request.json() as Record<string, unknown>
+        if (!validTitle(body,false)) return json({ error: 'Invalid title or status' }, 400, cors)
         const result = await env.DB.prepare(
           `INSERT INTO series
-             (tmdbId, title, status, posterPath, overview, firstAirDate, lastAirDate, numberOfSeasons, notes, addedAt, updatedAt, nextEpisodeDate, nextEpisodeName, imdbRating, futureDates, rtRating)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (tmdbId, title, status, posterPath, overview, firstAirDate, lastAirDate, numberOfSeasons, notes, addedAt, updatedAt, nextEpisodeDate, nextEpisodeName, imdbRating, futureDates, rtRating, genreIds)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM series WHERE tmdbId = ?)`
         ).bind(
           body.tmdbId ?? null,
           body.title,
@@ -191,7 +208,9 @@ export default {
           body.imdbRating ?? null,
           body.futureDates ?? null,
           body.rtRating ?? null,
+          body.genreIds ?? null, body.tmdbId ?? null,
         ).run()
+        if (!result.meta.changes) return json({ error: 'Already in library' }, 409, cors)
         return json({ id: result.meta.last_row_id }, 201, cors)
       }
 
@@ -201,7 +220,7 @@ export default {
         const id = parseInt(idMatch[1])
 
         if (method === 'GET') {
-          const row = await env.DB.prepare('SELECT * FROM series WHERE id = ?').bind(id).first()
+          const row = await env.DB.prepare('SELECT * FROM tv_series_queue WHERE id = ?').bind(id).first()
           if (!row) return json({ error: 'Not found' }, 404, cors)
           return json(row, 200, cors)
         }
@@ -215,16 +234,20 @@ export default {
             return json({ error: 'No valid fields' }, 400, cors)
           }
           const fields = Object.keys(filtered).map(k => `${k} = ?`).join(', ')
-          const values = Object.values(filtered)
-          await env.DB.prepare(`UPDATE series SET ${fields} WHERE id = ?`)
-            .bind(...values, id)
-            .run()
-          return json({ ok: true }, 200, cors)
+          if (!validTitle({ title: 'unchanged', ...filtered }, false)) return json({ error: 'Invalid title or status' }, 400, cors)
+          const guard = body.expectedUpdatedAt
+          const result = await env.DB.prepare(`UPDATE series SET ${fields} WHERE id = ? AND (? IS NULL OR updatedAt = ?)`)
+            .bind(...Object.values(filtered), id, guard ?? null, guard ?? null).run()
+          if (!result.meta.changes) return json({ error: 'Changed or missing' }, guard ? 409 : 404, cors)
+          const series = await env.DB.prepare('SELECT * FROM tv_series_queue WHERE id=?').bind(id).first()
+          return json({ ok: true, series }, 200, cors)
         }
 
         if (method === 'DELETE') {
-          await env.DB.prepare('DELETE FROM watchedEpisodes WHERE seriesId = ?').bind(id).run()
-          await env.DB.prepare('DELETE FROM series WHERE id = ?').bind(id).run()
+          await env.DB.batch([
+            env.DB.prepare('DELETE FROM watchedEpisodes WHERE seriesId = ?').bind(id),
+            env.DB.prepare('DELETE FROM series WHERE id = ?').bind(id),
+          ])
           return json({ ok: true }, 200, cors)
         }
       }
@@ -244,14 +267,15 @@ export default {
       if (bulkMatch && method === 'POST') {
         const id = parseInt(bulkMatch[1])
         const body = await request.json() as { episodes: { seasonNumber: number; episodeNumber: number }[] }
-        const now = new Date().toISOString()
-        const stmts = body.episodes.map(ep =>
-          env.DB.prepare(
-            'INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) VALUES (?, ?, ?, ?)'
-          ).bind(id, ep.seasonNumber, ep.episodeNumber, now)
-        )
-        if (stmts.length > 0) await env.DB.batch(stmts)
-        return json({ ok: true, count: stmts.length }, 200, cors)
+        if (!Array.isArray(body.episodes) || !body.episodes.every(validEpisode))
+          return json({ error: 'Invalid episode' }, 400, cors)
+        const result = await env.DB.prepare(`INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
+          SELECT s.id, json_extract(e.value,'$.seasonNumber'), json_extract(e.value,'$.episodeNumber'), ?
+          FROM series s, json_each(?) e WHERE s.id = ?`)
+          .bind(new Date().toISOString(), JSON.stringify(body.episodes), id).run()
+        if (!result.meta.changes && !await env.DB.prepare('SELECT id FROM series WHERE id=?').bind(id).first())
+          return json({ error: 'Missing series' }, 404, cors)
+        return json({ ok: true, count: result.meta.changes }, 200, cors)
       }
 
       // /api/series/:id/watched/season/:season  (unmark all in a season)
@@ -262,7 +286,6 @@ export default {
         await env.DB.prepare(
           'DELETE FROM watchedEpisodes WHERE seriesId = ? AND seasonNumber = ?'
         ).bind(id, season).run()
-        await touchTvEpisodes()
         return json({ ok: true }, 200, cors)
       }
 
@@ -271,19 +294,24 @@ export default {
       if (toggleMatch && method === 'POST') {
         const id = parseInt(toggleMatch[1])
         const body = await request.json() as { seasonNumber: number; episodeNumber: number }
+        if (!validEpisode(body)) return json({ error: 'Invalid episode' }, 400, cors)
+        if ('watched' in body && body.watched === false) {
+          await env.DB.prepare('DELETE FROM watchedEpisodes WHERE seriesId=? AND seasonNumber=? AND episodeNumber=?')
+            .bind(id,body.seasonNumber,body.episodeNumber).run()
+          return json({ watched: false }, 200, cors)
+        }
         const existing = await env.DB.prepare(
           'SELECT id FROM watchedEpisodes WHERE seriesId = ? AND seasonNumber = ? AND episodeNumber = ?'
         ).bind(id, body.seasonNumber, body.episodeNumber).first()
 
         if (existing) {
           await env.DB.prepare('DELETE FROM watchedEpisodes WHERE id = ?').bind(existing.id).run()
-          await touchTvEpisodes()
           return json({ watched: false }, 200, cors)
         }
 
         await env.DB.prepare(
-          'INSERT INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) VALUES (?, ?, ?, ?)'
-        ).bind(id, body.seasonNumber, body.episodeNumber, new Date().toISOString()).run()
+          'INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) SELECT id, ?, ?, ? FROM series WHERE id=?'
+        ).bind(body.seasonNumber, body.episodeNumber, new Date().toISOString(),id).run()
         return json({ watched: true }, 200, cors)
       }
 
@@ -330,125 +358,57 @@ export default {
         }, 200, cors)
       }
 
-      // La tele (Nuvio, vía tvfreak-stremio) mira tv_activity para saber si hay cambios.
-      // Sin esto no se entera de lo que desmarcas aquí. Si la tabla no existe (instancia Alfon), no pasa nada.
-      async function touchTvEpisodes() {
-        try {
-          await env.DB.prepare("INSERT OR REPLACE INTO tv_activity (key, at) VALUES ('episodes', ?)")
-            .bind(new Date().toISOString()).run()
-        } catch {}
-      }
-
-      // ── Movies ──────────────────────────────────────────────────────────
-      async function ensureSeries() {
-        try { await env.DB.prepare('ALTER TABLE series ADD COLUMN nextEpisodeDate TEXT').run() } catch {}
-        try { await env.DB.prepare('ALTER TABLE series ADD COLUMN nextEpisodeName TEXT').run() } catch {}
-        try { await env.DB.prepare('ALTER TABLE series ADD COLUMN imdbRating TEXT').run() } catch {}
-        try { await env.DB.prepare('ALTER TABLE series ADD COLUMN futureDates TEXT').run() } catch {}
-        try { await env.DB.prepare('ALTER TABLE series ADD COLUMN rtRating TEXT').run() } catch {}
-      }
-
-      async function ensureMovies() {
-        await env.DB.prepare(`
-          CREATE TABLE IF NOT EXISTS movies (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            tmdbId INTEGER,
-            title TEXT NOT NULL,
-            status TEXT NOT NULL DEFAULT 'plantowatch',
-            posterPath TEXT,
-            overview TEXT,
-            releaseDate TEXT,
-            runtime INTEGER,
-            notes TEXT NOT NULL DEFAULT '',
-            imdbRating TEXT,
-            rtRating TEXT,
-            addedAt TEXT NOT NULL,
-            updatedAt TEXT NOT NULL
-          )
-        `).run()
-        try { await env.DB.prepare('ALTER TABLE movies ADD COLUMN rtRating TEXT').run() } catch {}
-      }
-
       if (path === '/api/movies' && method === 'GET') {
-        await ensureMovies()
-        const { results } = await env.DB.prepare('SELECT * FROM movies ORDER BY title ASC').all()
+        const { results } = await env.DB.prepare('SELECT * FROM tv_movie_queue ORDER BY title ASC').all()
         return json(results, 200, cors)
       }
 
       if (path === '/api/movies' && method === 'POST') {
-        await ensureMovies()
         const body = await request.json() as Record<string, unknown>
+        if (!validTitle(body,true)) return json({ error: 'Invalid title or status' }, 400, cors)
         const result = await env.DB.prepare(
-          `INSERT INTO movies (tmdbId, title, status, posterPath, overview, releaseDate, runtime, notes, imdbRating, rtRating, addedAt, updatedAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO movies (tmdbId, title, status, posterPath, overview, releaseDate, runtime, notes, imdbRating, rtRating, addedAt, updatedAt, genreIds)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM movies WHERE tmdbId = ?)`
         ).bind(
           body.tmdbId ?? null, body.title, body.status ?? 'plantowatch',
           body.posterPath ?? null, body.overview ?? null, body.releaseDate ?? null,
           body.runtime ?? null, body.notes ?? '', body.imdbRating ?? null, body.rtRating ?? null,
           body.addedAt, body.updatedAt,
+          body.genreIds ?? null, body.tmdbId ?? null,
         ).run()
+        if (!result.meta.changes) return json({ error: 'Already in library' }, 409, cors)
         return json({ id: result.meta.last_row_id }, 201, cors)
       }
 
       // POST /api/movies/batch — insert many movies in one D1 batch call, skipping duplicates
       if (path === '/api/movies/batch' && method === 'POST') {
-        await ensureMovies()
         const body = await request.json() as { movies: Record<string, unknown>[] }
         if (!Array.isArray(body.movies) || body.movies.length === 0) {
           return json({ inserted: 0 }, 200, cors)
         }
-        // Load existing tmdbIds so we never insert a duplicate
-        const { results: existing } = await env.DB.prepare(
-          'SELECT tmdbId FROM movies WHERE tmdbId IS NOT NULL'
-        ).all()
-        const existingIds = new Set(existing.map(r => r.tmdbId as number))
-        const toInsert = body.movies.filter(m => !m.tmdbId || !existingIds.has(m.tmdbId as number))
-        if (toInsert.length === 0) return json({ inserted: 0 }, 200, cors)
+        const toInsert = body.movies
+        if (!toInsert.every(m => validTitle(m,true))) return json({ error: 'Invalid movie' }, 400, cors)
         const stmts = toInsert.map(m =>
           env.DB.prepare(
             `INSERT INTO movies (tmdbId, title, status, posterPath, overview, releaseDate, runtime, notes, imdbRating, rtRating, addedAt, updatedAt)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM movies WHERE tmdbId=?)`
           ).bind(
             m.tmdbId ?? null, m.title, m.status ?? 'completed',
             m.posterPath ?? null, m.overview ?? null, m.releaseDate ?? null,
             m.runtime ?? null, m.notes ?? '', m.imdbRating ?? null, m.rtRating ?? null,
-            m.addedAt, m.updatedAt,
+            m.addedAt, m.updatedAt, m.tmdbId ?? null,
           )
         )
-        await env.DB.batch(stmts)
-        return json({ inserted: stmts.length }, 201, cors)
-      }
-
-      // POST /api/movies/deduplicate — remove duplicate movies by tmdbId, keeping the oldest entry
-      if (path === '/api/movies/deduplicate' && method === 'POST') {
-        await ensureMovies()
-        const { results } = await env.DB.prepare(
-          'SELECT id, tmdbId FROM movies WHERE tmdbId IS NOT NULL ORDER BY id ASC'
-        ).all()
-        const seen = new Map<number, number>()
-        const toDelete: number[] = []
-        for (const row of results) {
-          const tid = row.tmdbId as number
-          if (seen.has(tid)) {
-            toDelete.push(row.id as number)
-          } else {
-            seen.set(tid, row.id as number)
-          }
-        }
-        if (toDelete.length > 0) {
-          const stmts = toDelete.map(id => env.DB.prepare('DELETE FROM movies WHERE id = ?').bind(id))
-          await env.DB.batch(stmts)
-        }
-        return json({ deleted: toDelete.length }, 200, cors)
+        const results = await env.DB.batch(stmts)
+        return json({ inserted: results.reduce((sum,r) => sum + r.meta.changes,0) }, 201, cors)
       }
 
       const movieIdMatch = path.match(/^\/api\/movies\/(\d+)$/)
       if (movieIdMatch) {
         const id = parseInt(movieIdMatch[1])
-        await ensureMovies()
 
         if (method === 'GET') {
-          const row = await env.DB.prepare('SELECT * FROM movies WHERE id = ?').bind(id).first()
+          const row = await env.DB.prepare('SELECT * FROM tv_movie_queue WHERE id = ?').bind(id).first()
           if (!row) return json({ error: 'Not found' }, 404, cors)
           return json(row, 200, cors)
         }
@@ -458,7 +418,11 @@ export default {
           const filtered = Object.fromEntries(Object.entries(body).filter(([k]) => ALLOWED_MOVIE_FIELDS.has(k)))
           if (Object.keys(filtered).length === 0) return json({ error: 'No valid fields' }, 400, cors)
           const fields = Object.keys(filtered).map(k => `${k} = ?`).join(', ')
-          await env.DB.prepare(`UPDATE movies SET ${fields} WHERE id = ?`).bind(...Object.values(filtered), id).run()
+          if (!validTitle({ title: 'unchanged', ...filtered }, true)) return json({ error: 'Invalid title or status' }, 400, cors)
+          const guard = body.expectedUpdatedAt
+          const result = await env.DB.prepare(`UPDATE movies SET ${fields} WHERE id = ? AND (? IS NULL OR updatedAt = ?)`)
+            .bind(...Object.values(filtered), id, guard ?? null, guard ?? null).run()
+          if (!result.meta.changes) return json({ error: 'Changed or missing' }, guard ? 409 : 404, cors)
           return json({ ok: true }, 200, cors)
         }
 
@@ -559,7 +523,9 @@ export default {
 
       return json({ error: 'Not found' }, 404, cors)
     } catch (err) {
-      return json({ error: String(err) }, 500, cors)
+      if (err instanceof SyntaxError) return json({ error: 'Invalid JSON' }, 400, cors)
+      console.error('Library operation failed', method, path, err)
+      return json({ error: 'Library operation failed' }, 500, cors)
     }
   },
 }

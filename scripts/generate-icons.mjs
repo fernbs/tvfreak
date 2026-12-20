@@ -8,6 +8,8 @@ const root = join(__dirname, '..')
 const svgPath = join(root, 'public', 'icon.svg')
 const svg = readFileSync(svgPath, 'utf8')
 
+writeFileSync(join(root, 'public', 'favicon.svg'), svg)
+
 const sizes = [
   { size: 512, name: 'icon-512.png' },
   { size: 192, name: 'icon-192.png' },

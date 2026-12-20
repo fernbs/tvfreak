@@ -1,10 +1,11 @@
+import { SegmentedProgress } from './SegmentedProgress'
 import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { X, Wand2, Check, AlertCircle } from 'lucide-react'
 import { getAllSeries, bulkMarkEpisodes } from '../lib/api'
-import { getTvDetails } from '../lib/tmdb'
+import { getTvDetails, getSeasonEpisodes } from '../lib/tmdb'
 import { isReleased } from '../lib/utils'
-import { STATUS_CONFIG } from '../types'
+import { getWatchedEpisodes } from '../lib/api'
 
 interface Props {
   onClose: () => void
@@ -26,7 +27,7 @@ export function MigrationModal({ onClose, onDone }: Props) {
 
     try {
       const all = await getAllSeries()
-      const toProcess = all.filter(s => s.tmdbId && s.status !== 'plantowatch')
+      const toProcess = all.filter(s => s.tmdbId && s.queue === 'completed')
       setProgress({ done: 0, total: toProcess.length, current: '' })
 
       let processed = 0
@@ -41,42 +42,17 @@ export function MigrationModal({ onClose, onDone }: Props) {
           const detail = await getTvDetails(series.tmdbId!)
           if (!detail || !series.id) { skipped++; continue }
 
-          const seasons = detail.seasons.filter(s => s.season_number > 0)
+          const history = await getWatchedEpisodes(series.id)
+          if (history.length || !['Ended','Canceled','Cancelled'].includes(detail.status ?? '')) {
+            skipped++
+            continue
+          }
           const toMark: { seasonNumber: number; episodeNumber: number }[] = []
-
-          if (series.status === 'completed') {
-            for (const season of seasons) {
-              for (let ep = 1; ep <= season.episode_count; ep++) {
-                toMark.push({ seasonNumber: season.season_number, episodeNumber: ep })
-              }
-            }
-          } else if (series.status === 'watching') {
-            const nextEp = detail.next_episode_to_air
-            if (nextEp) {
-              for (const season of seasons) {
-                if (season.season_number < nextEp.season_number) {
-                  for (let ep = 1; ep <= season.episode_count; ep++) {
-                    toMark.push({ seasonNumber: season.season_number, episodeNumber: ep })
-                  }
-                } else if (season.season_number === nextEp.season_number) {
-                  for (let ep = 1; ep < nextEp.episode_number; ep++) {
-                    toMark.push({ seasonNumber: season.season_number, episodeNumber: ep })
-                  }
-                }
-              }
-            } else {
-              for (const season of seasons) {
-                for (let ep = 1; ep <= season.episode_count; ep++) {
-                  toMark.push({ seasonNumber: season.season_number, episodeNumber: ep })
-                }
-              }
-            }
-          } else if (series.status === 'dropped') {
-            const halfCount = Math.ceil(seasons.length / 2)
-            for (const season of seasons.slice(0, halfCount)) {
-              for (let ep = 1; ep <= season.episode_count; ep++) {
-                toMark.push({ seasonNumber: season.season_number, episodeNumber: ep })
-              }
+          for (const season of detail.seasons) {
+            if (season.season_number <= 0 || !isReleased(season.air_date)) continue
+            const episodes = await getSeasonEpisodes(series.tmdbId!,season.season_number)
+            for (const ep of episodes) {
+              if (isReleased(ep.air_date)) toMark.push({seasonNumber:season.season_number,episodeNumber:ep.episode_number})
             }
           }
 
@@ -111,7 +87,7 @@ export function MigrationModal({ onClose, onDone }: Props) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4"
+      role="dialog" aria-modal="true" aria-label="Fill in completed series" className="fixed inset-0 z-[60] flex items-center justify-center p-4"
     >
       <div className="absolute inset-0 bg-black/70 backdrop-blur-sm" onClick={step === 'running' ? undefined : onClose} />
 
@@ -125,9 +101,9 @@ export function MigrationModal({ onClose, onDone }: Props) {
         {/* Header */}
         <div className="flex items-center gap-3 px-5 py-4 border-b border-white/6">
           <Wand2 className="w-4 h-4 text-[var(--color-accent)] shrink-0" />
-          <h2 className="text-sm font-semibold text-[#F5F5F7] flex-1">Restore watch history from colours</h2>
+          <h2 className="text-sm font-semibold text-[#F5F5F7] flex-1">Fill in completed series</h2>
           {step !== 'running' && (
-            <button onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#1C1C1E] border border-white/8 text-[#8E8E93] transition-colors">
+            <button aria-label="Close" onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-lg bg-[#1C1C1E] border border-white/8 text-[#8E8E93] transition-colors">
               <X className="w-4 h-4" />
             </button>
           )}
@@ -137,33 +113,14 @@ export function MigrationModal({ onClose, onDone }: Props) {
           {step === 'confirm' && (
             <>
               <p className="text-sm text-[#8E8E93] leading-relaxed mb-4">
-                Since your original watch history was lost, this will reconstruct it from the status colour of each series:
+                Mark aired episodes of finished series you marked Completed. This only applies to series with no episode history. New entries will use today’s date.
               </p>
-              <div className="space-y-2.5 mb-5">
-                {[
-                  { status: 'completed', desc: 'Mark every episode as watched' },
-                  { status: 'watching', desc: 'Mark all aired episodes as watched (up to the next unaired one)' },
-                  { status: 'dropped', desc: 'Mark the first half of seasons as watched' },
-                  { status: 'plantowatch', desc: 'Leave untouched (progress unknown)' },
-                ].map(({ status, desc }) => {
-                  const cfg = STATUS_CONFIG[status as keyof typeof STATUS_CONFIG]
-                  return (
-                    <div key={status} className="flex items-start gap-3">
-                      <div className="w-2 h-2 rounded-full mt-1.5 shrink-0" style={{ backgroundColor: cfg.color }} />
-                      <div>
-                        <span className="text-xs font-medium" style={{ color: cfg.color }}>{cfg.label}</span>
-                        <span className="text-xs text-[#48484A]"> · {desc}</span>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-              <p className="text-xs text-[#8E8E93] mb-5 px-3 py-2.5 bg-white/3 rounded-xl border border-white/6">
-                Episodes already marked won't be changed. This uses your TMDB key and may take a few minutes for large libraries.
+              <p className="text-xs text-[#8E8E93] mb-5">
+                In-progress, dropped and saved titles will be left alone. This can take several minutes.
               </p>
               <button
                 onClick={runMigration}
-                className="w-full py-2.5 bg-[var(--color-accent)] hover:bg-[#A63FD9] text-white text-sm font-medium rounded-2xl transition-colors"
+                className="w-full py-2.5 bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white text-sm font-medium rounded-2xl transition-colors"
               >
                 Start migration
               </button>
@@ -176,12 +133,7 @@ export function MigrationModal({ onClose, onDone }: Props) {
                 <span className="truncate mr-2">{progress.current || 'Starting...'}</span>
                 <span className="shrink-0 tabular-nums">{progress.done}/{progress.total}</span>
               </div>
-              <div className="w-full h-[3px] bg-white/7 rounded-full overflow-hidden mb-4">
-                <div
-                  className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-300"
-                  style={{ width: `${pct}%` }}
-                />
-              </div>
+              <SegmentedProgress className="w-full mb-4" percent={pct} label="Migration" />
               <p className="text-xs text-[#48484A] text-center">Don't close this window while it's running</p>
             </>
           )}
@@ -193,9 +145,9 @@ export function MigrationModal({ onClose, onDone }: Props) {
               </div>
               <p className="text-sm font-medium text-[#F5F5F7] mb-1">Done</p>
               <p className="text-xs text-[#48484A] mb-1">{summary.processed} series processed · {summary.markedEpisodes.toLocaleString()} episodes marked</p>
-              {summary.skipped > 0 && <p className="text-xs text-[#2C2C2E]">{summary.skipped} skipped (no TMDB data)</p>}
+              {summary.skipped > 0 && <p className="text-xs text-[#2C2C2E]">{summary.skipped} skipped or unavailable</p>}
               <button
-                onClick={onClose}
+                aria-label="Close" onClick={onClose}
                 className="mt-5 px-4 py-2 bg-white/8 hover:bg-white/12 text-[#F5F5F7] text-sm font-medium rounded-2xl transition-colors"
               >
                 Close
@@ -212,7 +164,7 @@ export function MigrationModal({ onClose, onDone }: Props) {
               <p className="text-xs text-[#48484A] mb-5">{errorMsg}</p>
               <button
                 onClick={() => setStep('confirm')}
-                className="px-4 py-2 bg-[var(--color-accent)] hover:bg-[#A63FD9] text-white text-sm font-medium rounded-2xl transition-colors"
+                className="px-4 py-2 bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white text-sm font-medium rounded-2xl transition-colors"
               >
                 Try again
               </button>

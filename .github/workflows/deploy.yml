@@ -10,6 +10,7 @@ permissions:
 
 jobs:
   deploy-frontend:
+    needs: deploy-worker
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -53,6 +54,9 @@ jobs:
       - name: Install worker dependencies
         working-directory: worker
         run: npm install --legacy-peer-deps
+
+      - name: Check library behavior before migration
+        run: npm test
 
       - name: Apply D1 migrations
         working-directory: worker

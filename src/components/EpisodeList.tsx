@@ -1,17 +1,21 @@
-import { useState, useEffect } from 'react'
-import { ChevronDown, ChevronRight, Lock, Check, Minus, Calendar } from 'lucide-react'
-import { getSeasonEpisodes } from '../lib/tmdb'
-import { getWatchedEpisodes, toggleEpisodeWatched, bulkMarkEpisodes, unmarkSeasonEpisodes } from '../lib/api'
-import type { TmdbSeason, TmdbEpisode } from '../types'
+import { SegmentedProgress } from './SegmentedProgress'
+import { toast } from 'sonner'
+import { releasedCount } from '../lib/progress'
+import { localDate } from '../lib/utils'
+import { useState, useEffect, useRef } from 'react'
+import { ChevronDown, ChevronRight, Lock, Check, Minus, Calendar, Layers3, CircleCheck, CirclePlay } from 'lucide-react'
+import { getSeasonEpisodes, posterUrl } from '../lib/tmdb'
+import { getWatchedEpisodes, unmarkEpisode, bulkMarkEpisodes, unmarkSeasonEpisodes } from '../lib/api'
+import type { Series, TmdbSeason, TmdbEpisode, TmdbShowDetail } from '../types'
 import { formatAirDate, isReleased } from '../lib/utils'
 
 interface Props {
+  resume: Series
   seriesId: number
   tmdbId: number
   seasons: TmdbSeason[]
-  onAllEpisodesWatched?: () => void | Promise<void>
-  onSomeEpisodesUnwatched?: () => void | Promise<void>
-  onEpisodeMarked?: () => void | Promise<void>
+  last: TmdbShowDetail['last_episode_to_air']
+  onProgress: (watched: Set<string>) => Promise<void>
 }
 
 interface SeasonState {
@@ -32,11 +36,13 @@ interface SeasonModal {
 }
 
 function Checkbox({
+  label,
   checked,
   indeterminate = false,
   disabled = false,
   onChange,
 }: {
+  label: string
   checked: boolean
   indeterminate?: boolean
   disabled?: boolean
@@ -44,10 +50,10 @@ function Checkbox({
 }) {
   return (
     <button
-      type="button"
+      type="button" role="checkbox" aria-label={label} aria-checked={indeterminate ? 'mixed' : checked} disabled={disabled}
       onClick={disabled ? undefined : onChange}
       className={[
-        'w-[18px] h-[18px] rounded-md flex items-center justify-center shrink-0 transition-all duration-150 border',
+        'relative after:absolute after:-inset-2 w-[22px] h-[22px] rounded-md flex items-center justify-center shrink-0 transition-all duration-150 border',
         disabled
           ? 'bg-transparent border-white/6 cursor-not-allowed opacity-40'
           : checked
@@ -73,9 +79,9 @@ function SpecialsSection({ tmdbId, season }: { tmdbId: number; season: import('.
     setOpen(true)
     if (episodes.length === 0) {
       setLoading(true)
-      const eps = await getSeasonEpisodes(tmdbId, 0)
-      setEpisodes(eps)
-      setLoading(false)
+      try { setEpisodes(await getSeasonEpisodes(tmdbId, 0)) }
+      catch { setOpen(false); toast.error('Could not load specials') }
+      finally { setLoading(false) }
     }
   }
 
@@ -114,396 +120,235 @@ function SpecialsSection({ tmdbId, season }: { tmdbId: number; season: import('.
   )
 }
 
-export function EpisodeList({ seriesId, tmdbId, seasons, onAllEpisodesWatched, onSomeEpisodesUnwatched, onEpisodeMarked }: Props) {
+export function EpisodeList({ resume, seriesId, tmdbId, seasons, last, onProgress }: Props) {
   const [watched, setWatched] = useState<Set<string>>(new Set())
   const [seasonStates, setSeasonStates] = useState<Record<number, SeasonState>>({})
   const [episodeModal, setEpisodeModal] = useState<EpisodeModal | null>(null)
   const [seasonModal, setSeasonModal] = useState<SeasonModal | null>(null)
-  const today = new Date().toISOString().slice(0, 10)
+  const today = localDate()
 
+  const [busy, setBusy] = useState(false)
+  const [ready, setReady] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const saving = useRef(false)
   useEffect(() => {
-    getWatchedEpisodes(seriesId).then(eps => {
-      setWatched(new Set(eps.map(e => `${e.seasonNumber}-${e.episodeNumber}`)))
-    })
-  }, [seriesId])
-
-  function releasedEpisodeCount(freshSeasonEps?: Record<number, TmdbEpisode[]>): number {
-    return seasons.filter(s => s.season_number > 0).reduce((sum, s) => {
-      const fresh = freshSeasonEps?.[s.season_number]
-      if (fresh) {
-        return sum + fresh.filter(ep => isReleased(ep.air_date)).length
-      }
-      const state = seasonStates[s.season_number]
-      if (state?.episodes && state.episodes.length > 0) {
-        return sum + state.episodes.filter(ep => isReleased(ep.air_date)).length
-      }
-      if (!s.air_date || s.air_date > today) return sum
-      return sum + s.episode_count
-    }, 0)
-  }
-
-  function watchedReleasedEpisodeCount(newWatched: Set<string>, freshSeasonEps?: Record<number, TmdbEpisode[]>): number {
-    return seasons.filter(s => s.season_number > 0).reduce((sum, s) => {
-      const fresh = freshSeasonEps?.[s.season_number]
-      const state = seasonStates[s.season_number]
-      if (fresh) {
-        return sum + fresh
-          .filter(ep => isReleased(ep.air_date))
-          .filter(ep => newWatched.has(`${s.season_number}-${ep.episode_number}`))
-          .length
-      }
-      if (state?.episodes && state.episodes.length > 0) {
-        return sum + state.episodes
-          .filter(ep => isReleased(ep.air_date))
-          .filter(ep => newWatched.has(`${s.season_number}-${ep.episode_number}`))
-          .length
-      }
-      if (!s.air_date || s.air_date > today) return sum
-      let watchedReleased = 0
-      for (let i = 1; i <= s.episode_count; i++) {
-        if (newWatched.has(`${s.season_number}-${i}`)) watchedReleased++
-      }
-      return sum + watchedReleased
-    }, 0)
-  }
-
-  async function checkAllWatched(newWatched: Set<string>, freshSeasonEps?: Record<number, TmdbEpisode[]>) {
-    const total = releasedEpisodeCount(freshSeasonEps)
-    if (total > 0 && watchedReleasedEpisodeCount(newWatched, freshSeasonEps) >= total) {
-      await onAllEpisodesWatched?.()
+    let current = true
+    let revision = 0
+    const load = async () => {
+      if (document.hidden || saving.current) return
+      const request = ++revision
+      setReady(false)
+      setFailed(false)
+      try {
+        const episodes = await getWatchedEpisodes(seriesId)
+        if (!current || request !== revision) return
+        setWatched(new Set(episodes.map(e => `${e.seasonNumber}-${e.episodeNumber}`)))
+        setReady(true)
+      } catch { if (current && request === revision) setFailed(true) }
     }
+    void load()
+    document.addEventListener('visibilitychange', load)
+    return () => { current = false; document.removeEventListener('visibilitychange', load) }
+  }, [seriesId, retry])
+
+  async function run(action: () => Promise<void>) {
+    if (saving.current || !ready) return
+    saving.current = true
+    setBusy(true)
+    try { await action() }
+    catch {
+      toast.error('Could not confirm your progress. Refreshing history.')
+      setRetry(n => n + 1)
+    } finally { saving.current = false; setBusy(false) }
+  }
+
+  async function loadSeason(sn: number) {
+    const cached = seasonStates[sn]?.episodes
+    if (cached?.length) return cached
+    const episodes = await getSeasonEpisodes(tmdbId, sn)
+    setSeasonStates(prev => ({ ...prev, [sn]: { open: prev[sn]?.open ?? false, episodes, loading: false } }))
+    return episodes
   }
 
   async function toggleSeasonOpen(season: TmdbSeason) {
     const sn = season.season_number
     const current = seasonStates[sn]
-
-    if (current?.open) {
-      setSeasonStates(prev => ({ ...prev, [sn]: { ...prev[sn], open: false } }))
-      return
-    }
-
-    if (current?.episodes.length > 0) {
-      setSeasonStates(prev => ({ ...prev, [sn]: { ...prev[sn], open: true } }))
-      return
-    }
-
-    setSeasonStates(prev => ({ ...prev, [sn]: { open: true, episodes: [], loading: true } }))
-    const episodes = await getSeasonEpisodes(tmdbId, sn)
-    setSeasonStates(prev => ({ ...prev, [sn]: { open: true, episodes, loading: false } }))
-
-    const badEpisodes = episodes.filter(ep => !isReleased(ep.air_date) && watched.has(`${sn}-${ep.episode_number}`))
-    if (badEpisodes.length > 0) {
-      setWatched(prev => {
-        const next = new Set(prev)
-        for (const ep of badEpisodes) next.delete(`${sn}-${ep.episode_number}`)
-        return next
-      })
-      for (const ep of badEpisodes) {
-        try { await toggleEpisodeWatched(seriesId, sn, ep.episode_number) } catch { /* ignore */ }
+    const open = !current?.open
+    const episodes = current?.episodes ?? []
+    setSeasonStates(prev => ({ ...prev, [sn]: { open, episodes, loading: open && !episodes.length } }))
+    if (open && !episodes.length) {
+      try { await loadSeason(sn) }
+      catch {
+        setSeasonStates(prev => ({ ...prev, [sn]: { open: false, episodes: [], loading: false } }))
+        toast.error('Could not load episodes. Open the season to retry.')
       }
     }
   }
 
-  function watchedInSeason(sn: number, total: number): number {
-    let count = 0
-    for (let i = 1; i <= total; i++) {
-      if (watched.has(`${sn}-${i}`)) count++
-    }
-    return count
+  function progress(season: TmdbSeason) {
+    const sn = season.season_number
+    const episodes = seasonStates[sn]?.episodes
+    const numbers = episodes?.length ? episodes.filter(e => isReleased(e.air_date)).map(e => e.episode_number)
+      : Array.from({ length: releasedCount(season,last,today) }, (_,i) => i + 1)
+    return { numbers, total: numbers.length, count: numbers.filter(n => watched.has(`${sn}-${n}`)).length }
   }
 
-  async function markSeasonWatched(season: TmdbSeason) {
+  function previousSeasons(sn: number) {
+    return seasons.filter(s => {
+      if (s.season_number <= 0 || s.season_number >= sn) return false
+      const { count,total } = progress(s)
+      return count < total
+    })
+  }
+
+  async function missing(season: TmdbSeason, before = Infinity) {
     const sn = season.season_number
-    const state = seasonStates[sn]
-    let toMark: { seasonNumber: number; episodeNumber: number }[]
-    let freshSeasonEps: Record<number, TmdbEpisode[]> | undefined
+    const episodes = await loadSeason(sn)
+    return episodes.filter(ep => ep.episode_number < before && isReleased(ep.air_date) &&
+      !watched.has(`${sn}-${ep.episode_number}`))
+      .map(ep => ({ seasonNumber: sn, episodeNumber: ep.episode_number }))
+  }
 
-    if (state?.episodes && state.episodes.length > 0) {
-      toMark = state.episodes
-        .filter(ep => isReleased(ep.air_date))
-        .filter(ep => !watched.has(`${sn}-${ep.episode_number}`))
-        .map(ep => ({ seasonNumber: sn, episodeNumber: ep.episode_number }))
-    } else {
-      const episodes = await getSeasonEpisodes(tmdbId, sn)
-      freshSeasonEps = { [sn]: episodes }
-      setSeasonStates(prev => ({ ...prev, [sn]: { open: prev[sn]?.open ?? false, episodes, loading: false } }))
-      toMark = episodes
-        .filter(ep => isReleased(ep.air_date))
-        .filter(ep => !watched.has(`${sn}-${ep.episode_number}`))
-        .map(ep => ({ seasonNumber: sn, episodeNumber: ep.episode_number }))
-    }
+  async function commit(next: Set<string>) {
+    setWatched(next)
+    await onProgress(next)
+  }
 
-    if (toMark.length > 0) {
-      await bulkMarkEpisodes(seriesId, toMark)
-      const next = new Set(watched)
-      for (const ep of toMark) next.add(`${ep.seasonNumber}-${ep.episodeNumber}`)
-      setWatched(next)
-      await onEpisodeMarked?.()
-      await checkAllWatched(next, freshSeasonEps)
-    }
+  async function mark(items: EpisodeModal['previousEpisodes']) {
+    if (!items.length) { toast('No released episodes to mark'); return }
+    await bulkMarkEpisodes(seriesId, items)
+    const next = new Set(watched)
+    for (const ep of items) next.add(`${ep.seasonNumber}-${ep.episodeNumber}`)
+    await commit(next)
   }
 
   async function handleSeasonCheckbox(season: TmdbSeason) {
     const sn = season.season_number
-    const state = seasonStates[sn]
-
-    let allWatched: boolean
-    if (state?.episodes && state.episodes.length > 0) {
-      const releasedEps = state.episodes.filter(ep => isReleased(ep.air_date))
-      const watchedCount = releasedEps.filter(ep => watched.has(`${sn}-${ep.episode_number}`)).length
-      allWatched = releasedEps.length > 0 && watchedCount === releasedEps.length
-    } else {
-      const watchedCount = watchedInSeason(sn, season.episode_count)
-      allWatched = season.episode_count > 0 && watchedCount === season.episode_count
-    }
-
-    if (allWatched) {
-      await unmarkSeasonEpisodes(seriesId, sn)
-      setWatched(prev => {
-        const next = new Set(prev)
-        for (let i = 1; i <= season.episode_count; i++) next.delete(`${sn}-${i}`)
-        return next
-      })
-      await onSomeEpisodesUnwatched?.()
+    const { total,count } = progress(season)
+    if (total && count === total) {
+      if (count > 1 && !confirm(`Unmark all ${count} watched episodes in season ${sn}?`)) return
+      await unmarkSeasonEpisodes(seriesId,sn)
+      await commit(new Set([...watched].filter(key => !key.startsWith(sn + '-'))))
       return
     }
-
-    const unwatchedPrevious = seasons
-      .filter(s => s.season_number > 0 && s.season_number < sn)
-      .filter(s => watchedInSeason(s.season_number, s.episode_count) < s.episode_count)
-
-    if (unwatchedPrevious.length > 0) {
-      setSeasonModal({ targetSeason: season, unwatchedPrevious })
-    } else {
-      await markSeasonWatched(season)
-    }
+    const unwatchedPrevious = previousSeasons(sn)
+    if (unwatchedPrevious.length) setSeasonModal({ targetSeason: season, unwatchedPrevious })
+    else await mark(await missing(season))
   }
 
-  async function confirmSeasonModal(markPrevious: boolean) {
+  async function confirmSeasonModal(includePrevious: boolean) {
     if (!seasonModal) return
-    const { targetSeason, unwatchedPrevious } = seasonModal
+    const {targetSeason,unwatchedPrevious} = seasonModal
     setSeasonModal(null)
-    if (markPrevious) {
-      for (const s of unwatchedPrevious) await markSeasonWatched(s)
-    }
-    await markSeasonWatched(targetSeason)
+    const items = await missing(targetSeason)
+    if (includePrevious) for (const season of unwatchedPrevious) items.push(...await missing(season))
+    await mark(items)
   }
 
-  function getPreviousUnwatched(targetSeason: number, targetEpisode: number) {
-    const result: { seasonNumber: number; episodeNumber: number }[] = []
-    for (const season of seasons.filter(s => s.season_number > 0)) {
-      const sn = season.season_number
-      if (sn > targetSeason) break
-      const state = seasonStates[sn]
-      if (!state?.episodes) continue
-      for (const ep of state.episodes) {
-        if (!isReleased(ep.air_date)) continue
-        const en = ep.episode_number
-        if (sn === targetSeason && en >= targetEpisode) break
-        if (!watched.has(`${sn}-${en}`)) result.push({ seasonNumber: sn, episodeNumber: en })
-      }
-    }
-    return result
-  }
-
-  async function handleToggleEpisode(sn: number, en: number) {
+  async function handleToggleEpisode(season: TmdbSeason, en: number) {
+    const sn = season.season_number
     const key = `${sn}-${en}`
     if (watched.has(key)) {
-      await toggleEpisodeWatched(seriesId, sn, en)
-      setWatched(prev => { const next = new Set(prev); next.delete(key); return next })
-      await onSomeEpisodesUnwatched?.()
+      await unmarkEpisode(seriesId,sn,en)
+      const next = new Set(watched)
+      next.delete(key)
+      await commit(next)
       return
     }
-
-    const previous = getPreviousUnwatched(sn, en)
-    if (previous.length > 0) {
-      setEpisodeModal({ seasonNumber: sn, episodeNumber: en, previousEpisodes: previous })
-    } else {
-      await toggleEpisodeWatched(seriesId, sn, en)
-      const next = new Set([...watched, key])
-      setWatched(next)
-      await onEpisodeMarked?.()
-      await checkAllWatched(next)
-    }
+    const previousEpisodes = await missing(season,en)
+    for (const earlier of previousSeasons(sn)) previousEpisodes.push(...await missing(earlier))
+    if (previousEpisodes.length) setEpisodeModal({ seasonNumber: sn, episodeNumber: en, previousEpisodes })
+    else await mark([{ seasonNumber: sn, episodeNumber: en }])
   }
 
-  async function confirmEpisodeModal(markPrevious: boolean) {
+  async function confirmEpisodeModal(includePrevious: boolean) {
     if (!episodeModal) return
     const { seasonNumber, episodeNumber, previousEpisodes } = episodeModal
     setEpisodeModal(null)
-    const toMark = markPrevious
-      ? [...previousEpisodes, { seasonNumber, episodeNumber }]
-      : [{ seasonNumber, episodeNumber }]
-    await bulkMarkEpisodes(seriesId, toMark)
-    const next = new Set(watched)
-    for (const ep of toMark) next.add(`${ep.seasonNumber}-${ep.episodeNumber}`)
-    setWatched(next)
-    await onEpisodeMarked?.()
-    await checkAllWatched(next)
+    await mark([...(includePrevious ? previousEpisodes : []), { seasonNumber, episodeNumber }])
   }
 
+  if (failed) return <button className="p-3 text-rose-300" onClick={() => setRetry(n => n+1)}>Couldn’t load your history. Retry</button>
+  if (!ready) return <p role="status">Loading watch history…</p>
   const regularSeasons = seasons.filter(s => s.season_number > 0)
   const specialsSeason = seasons.find(s => s.season_number === 0)
 
+  const counts=regularSeasons.map(progress)
+  const total=counts.reduce((sum,c)=>sum+c.total,0)
+  const finished=counts.reduce((sum,c)=>sum+c.count,0)
+  const activeSeason=resume.resumeSeason ?? regularSeasons.find((_,i)=>counts[i].total>counts[i].count)?.season_number
+
   return (
     <>
-      <div className="space-y-1.5">
-        {regularSeasons.map(season => {
-          const sn = season.season_number
-          const state = seasonStates[sn]
-          const isFuture = !season.air_date || season.air_date > today
-          const hasNoEpisodes = season.episode_count === 0
-
-          let watchedCount: number
-          let displayTotal: number
-          if (state?.episodes && state.episodes.length > 0) {
-            const releasedEps = state.episodes.filter(ep => isReleased(ep.air_date))
-            displayTotal = releasedEps.length
-            watchedCount = releasedEps.filter(ep => watched.has(`${sn}-${ep.episode_number}`)).length
-          } else {
-            displayTotal = isFuture ? 0 : season.episode_count
-            watchedCount = isFuture ? 0 : watchedInSeason(sn, season.episode_count)
-          }
-
-          const allWatched = !isFuture && displayTotal > 0 && watchedCount === displayTotal
-          const someWatched = !isFuture && watchedCount > 0 && !allWatched
-          const pct = displayTotal > 0 ? (watchedCount / displayTotal) * 100 : 0
-
+      <div className="season-title">
+        <h3><Layers3 size={18}/>Seasons</h3>
+        <span><CircleCheck size={14}/>{finished} of {total} watched</span>
+      </div>
+      <div className="season-stack">
+        {regularSeasons.map((season,i) => {
+          const sn=season.season_number
+          const state=seasonStates[sn]
+          const future=!season.air_date || season.air_date>today
+          const {total:available,count}=counts[i]
+          const done=!future && available>0 && count===available
+          const active=sn===activeSeason && !future && (!done || !!resume.progress)
+          const art=posterUrl(season.poster_path ?? null,'w185')
+          const name=season.name || 'Season '+sn
+          const pct=available?100*count/available:0
+          const paused=resume.resumeSeason===sn && resume.progress
           return (
-            <div key={sn} className="rounded-xl overflow-hidden border border-white/7">
-              {/* Season header */}
-              <div className={`flex items-center gap-2.5 px-3 py-2.5 transition-colors ${
-                isFuture
-                  ? 'bg-transparent'
-                  : allWatched
-                    ? 'bg-white/3'
-                    : 'bg-transparent hover:bg-white/2'
-              }`}>
-                <div onClick={e => e.stopPropagation()}>
-                  {isFuture ? (
-                    <div className="w-[18px] h-[18px] flex items-center justify-center shrink-0">
-                      <Calendar className="w-3 h-3 text-amber-500/40" />
-                    </div>
-                  ) : (
-                    <Checkbox
-                      checked={allWatched}
-                      indeterminate={someWatched}
-                      onChange={() => handleSeasonCheckbox(season)}
-                    />
-                  )}
-                </div>
-
-                {isFuture && hasNoEpisodes ? (
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-medium text-[#48484A] truncate">
-                        {season.name || `Season ${sn}`}
-                      </span>
-                      <span className="text-xs text-amber-500/50 ml-2 shrink-0">
-                        {season.air_date ? `Premieres ${formatAirDate(season.air_date)}` : 'Coming soon'}
-                      </span>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => toggleSeasonOpen(season)}
-                    className="flex-1 flex items-center gap-2.5 text-left min-w-0"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between mb-1.5">
-                        <span className={`text-sm font-medium truncate ${
-                          isFuture
-                            ? 'text-[#48484A]'
-                            : allWatched
-                              ? 'text-[#8E8E93]'
-                              : 'text-[#F5F5F7]'
-                        }`}>
-                          {season.name || `Season ${sn}`}
-                        </span>
-                        {isFuture ? (
-                          <span className="text-xs text-amber-500/50 ml-2 shrink-0">
-                            {season.air_date ? `Premieres ${formatAirDate(season.air_date)}` : 'Coming soon'}
-                          </span>
-                        ) : (
-                          <span className="text-xs text-[#48484A] ml-2 shrink-0 tabular-nums">
-                            {watchedCount}/{displayTotal}
-                          </span>
-                        )}
-                      </div>
-                      {!isFuture && (
-                        <div className="h-[3px] bg-white/7 rounded-full overflow-hidden">
-                          <div
-                            className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-500"
-                            style={{ width: `${pct}%` }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                    <div className="shrink-0 text-[#48484A]">
-                      {state?.open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                    </div>
-                  </button>
-                )}
+            <section key={sn} className="season" data-state={future?'future':active?'active':done?'done':'ready'}>
+              <div className="season-head">
+                <button className="season-info" aria-expanded={!!state?.open} disabled={!season.episode_count || state?.loading}
+                  onClick={()=>toggleSeasonOpen(season)}>
+                  <span className="season-art">
+                    <span>{String(sn).padStart(2,'0')}</span>
+                    {art && <img alt="" src={art} loading="lazy" onError={e=>e.currentTarget.hidden=true}/>}
+                  </span>
+                  <span className="season-copy">
+                    <strong>{name}</strong>
+                    <span className="season-meta">
+                      {future ? <><Calendar size={13}/>{season.air_date?'Premieres '+formatAirDate(season.air_date):'Date to come'}</>
+                        : paused ? <><CirclePlay size={14}/>E{resume.resumeEpisode} · {Math.round(resume.progress!)}% played</>
+                        : done ? <><CircleCheck size={14}/>{available===season.episode_count?'Complete':'Caught up'}</>
+                        : <>{season.air_date?.slice(0,4)} · {available} {available===1?'episode':'episodes'}</>}
+                    </span>
+                    {!future && available>0 && <span className="season-meter">
+                      <SegmentedProgress percent={pct} label={name + ' watched'}
+                        steps={counts[i].numbers.map(n => watched.has(sn+'-'+n))} />
+                      <span>{count}/{available}</span>
+                    </span>}
+                  </span>
+                  {!!season.episode_count && <ChevronDown size={16} className="season-chevron"/>}
+                </button>
+                {future ? <Lock size={16} className="season-lock"/> :
+                  <Checkbox label={`Season ${sn}`} disabled={busy || !available} checked={done}
+                    indeterminate={count>0 && !done} onChange={()=>run(()=>handleSeasonCheckbox(season))}/>}
               </div>
-
-              {/* Episodes */}
-              {state?.open && (
-                <div className="bg-black divide-y divide-white/4">
-                  {state.loading ? (
-                    <div className="px-4 py-3 text-xs text-[#48484A]">Loading episodes...</div>
-                  ) : (
-                    state.episodes.map(ep => {
-                      const key = `${sn}-${ep.episode_number}`
-                      const isWatched = watched.has(key)
-                      const released = isReleased(ep.air_date)
-
-                      return (
-                        <div
-                          key={ep.episode_number}
-                          className={`flex items-center gap-3 px-3 py-2 transition-colors ${
-                            !released ? 'opacity-70' : isWatched ? '' : 'hover:bg-white/2'
-                          }`}
-                        >
-                          {released ? (
-                            <Checkbox
-                              checked={isWatched}
-                              onChange={() => handleToggleEpisode(sn, ep.episode_number)}
-                            />
-                          ) : (
-                            <div className="w-[18px] h-[18px] flex items-center justify-center shrink-0">
-                              <Lock className="w-3 h-3 text-amber-500/40" />
-                            </div>
-                          )}
-
-                          <span className="text-[11px] font-mono text-[#2C2C2E] shrink-0 tabular-nums w-7">
-                            E{String(ep.episode_number).padStart(2, '0')}
-                          </span>
-
-                          <span className={`flex-1 text-sm truncate min-w-0 ${
-                            isWatched
-                              ? 'line-through text-[#48484A]'
-                              : released
-                                ? 'text-[#8E8E93]'
-                                : 'text-amber-400/60'
-                          }`}>
-                            {ep.name}
-                          </span>
-
-                          {ep.air_date ? (
-                            <span className={`text-xs shrink-0 ${released ? 'text-[#2C2C2E]' : 'text-amber-500/50'}`}>
-                              {released ? formatAirDate(ep.air_date) : `Airs ${formatAirDate(ep.air_date)}`}
-                            </span>
-                          ) : !released ? (
-                            <span className="text-xs shrink-0 text-amber-500/40">TBA</span>
-                          ) : null}
-                        </div>
-                      )
-                    })
-                  )}
-                </div>
-              )}
-            </div>
+              {state?.open && <div className="episode-rows">
+                {state.loading ? <p role="status">Loading episodes…</p> : !state.episodes.length ?
+                  <p>No episode details yet</p> : state.episodes.map(ep=>{
+                    const n=ep.episode_number
+                    const seen=watched.has(sn+'-'+n)
+                    const released=!future && isReleased(ep.air_date)
+                    const current=paused && resume.resumeEpisode===n
+                    return <div key={n} className="episode" data-watched={seen} data-playing={!!current}>
+                      <span className="episode-no">E{String(n).padStart(2,'0')}</span>
+                      <div>
+                        <strong>{ep.name || 'Episode '+n}</strong>
+                        <span>
+                          {current ? Math.round(resume.progress!)+'% played' :
+                            ep.air_date ? (released?'':'Airs ')+formatAirDate(ep.air_date) : 'Date to come'}
+                          {!!ep.runtime && <> · {ep.runtime} min</>}
+                        </span>
+                      </div>
+                      {released ? <Checkbox label={`Season ${sn}, episode ${n}`} disabled={busy} checked={seen}
+                        onChange={()=>run(()=>handleToggleEpisode(season,n))}/> : <Lock size={15}/>}
+                    </div>
+                  })}
+              </div>}
+            </section>
           )
         })}
       </div>
@@ -514,8 +359,8 @@ export function EpisodeList({ seriesId, tmdbId, seasons, onAllEpisodesWatched, o
 
       {/* Episode cascade modal */}
       {episodeModal && (
-        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/65 backdrop-blur-sm" onClick={() => setEpisodeModal(null)} />
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/65 backdrop-blur-sm" data-dismiss onClick={() => setEpisodeModal(null)} />
           <div className="relative bg-[#1C1C1E] rounded-3xl p-5 max-w-sm w-full border border-white/10 shadow-2xl">
             <h3 className="text-sm font-semibold text-[#F5F5F7] mb-1.5">Mark previous episodes?</h3>
             <p className="text-sm text-[#8E8E93] mb-5 leading-relaxed">
@@ -523,13 +368,13 @@ export function EpisodeList({ seriesId, tmdbId, seasons, onAllEpisodesWatched, o
             </p>
             <div className="flex gap-2">
               <button
-                onClick={() => confirmEpisodeModal(true)}
+                onClick={() => run(() => confirmEpisodeModal(true))}
                 className="flex-1 px-3 py-2.5 bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white text-sm font-medium rounded-2xl transition-colors"
               >
                 Mark all
               </button>
               <button
-                onClick={() => confirmEpisodeModal(false)}
+                onClick={() => run(() => confirmEpisodeModal(false))}
                 className="flex-1 px-3 py-2.5 bg-white/5 hover:bg-white/8 text-[#8E8E93] text-sm font-medium rounded-2xl transition-colors border border-white/8"
               >
                 Just this one
@@ -541,8 +386,8 @@ export function EpisodeList({ seriesId, tmdbId, seasons, onAllEpisodesWatched, o
 
       {/* Season cascade modal */}
       {seasonModal && (
-        <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/65 backdrop-blur-sm" onClick={() => setSeasonModal(null)} />
+        <div role="dialog" aria-modal="true" className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-4">
+          <div className="absolute inset-0 bg-black/65 backdrop-blur-sm" data-dismiss onClick={() => setSeasonModal(null)} />
           <div className="relative bg-[#1C1C1E] rounded-3xl p-5 max-w-sm w-full border border-white/10 shadow-2xl">
             <h3 className="text-sm font-semibold text-[#F5F5F7] mb-1.5">Mark previous seasons?</h3>
             <p className="text-sm text-[#8E8E93] mb-3 leading-relaxed">
@@ -557,13 +402,13 @@ export function EpisodeList({ seriesId, tmdbId, seasons, onAllEpisodesWatched, o
             </div>
             <div className="flex gap-2">
               <button
-                onClick={() => confirmSeasonModal(true)}
+                onClick={() => run(() => confirmSeasonModal(true))}
                 className="flex-1 px-3 py-2.5 bg-[var(--color-accent)] hover:bg-[var(--color-accent-hover)] text-white text-sm font-medium rounded-2xl transition-colors"
               >
                 Mark all
               </button>
               <button
-                onClick={() => confirmSeasonModal(false)}
+                onClick={() => run(() => confirmSeasonModal(false))}
                 className="flex-1 px-3 py-2.5 bg-white/5 hover:bg-white/8 text-[#8E8E93] text-sm font-medium rounded-2xl transition-colors border border-white/8"
               >
                 Just this season
