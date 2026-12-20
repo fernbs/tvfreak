@@ -1,3 +1,4 @@
+import { SegmentedProgress } from './SegmentedProgress'
 interface Props {
   done: number
   total: number
@@ -12,12 +13,7 @@ export function ImportBanner({ done, total }: Props) {
         <span className="text-sm font-medium text-[#F5F5F7]">Importing your library</span>
         <span className="text-sm text-[#8E8E93]">{done} / {total}</span>
       </div>
-      <div className="w-full h-[3px] bg-white/7 rounded-full overflow-hidden">
-        <div
-          className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-300"
-          style={{ width: `${pct}%` }}
-        />
-      </div>
+      <SegmentedProgress className="w-full" percent={pct} label="Importing your library" />
       <p className="text-xs text-[#48484A] mt-2">
         Fetching posters from TMDB...
       </p>

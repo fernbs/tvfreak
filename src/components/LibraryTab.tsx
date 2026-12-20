@@ -1,8 +1,10 @@
+import { LibraryRatings } from './RatingBadges'
+import { PosterCard } from './SeriesCard'
 import { useState, type ReactNode } from 'react'
 import { SlidersHorizontal, GitMerge, Wand2, Film, X } from 'lucide-react'
 import type { Series, SeriesStatus, Movie, MovieStatus, MovieListItem } from '../types'
 import { ListChips } from './ListChips'
-import { MOVIE_STATUS_CONFIG } from '../types'
+import { queueConfig } from '../types'
 import type { DuplicateGroup } from '../lib/api'
 import { SeriesGrid } from './SeriesGrid'
 import { formatAirDate } from '../lib/utils'
@@ -13,16 +15,18 @@ type SortKey = 'title' | 'added' | 'updated' | 'nextEpisode'
 
 const RATING_OPTIONS = [null, 5, 6, 7, 8] as const
 
-const TV_STATUS_FILTERS: { label: string; value: SeriesStatus | 'all' }[] = [
+const TV_STATUS_FILTERS: { label: string; value: SeriesStatus | 'all' | 'watchlist' }[] = [
   { label: 'All', value: 'all' },
-  { label: 'Pending', value: 'plantowatch' },
+  { label: 'Watchlist', value: 'watchlist' },
+  { label: 'Caught up', value: 'plantowatch' },
   { label: 'Watching', value: 'watching' },
   { label: 'Completed', value: 'completed' },
   { label: 'Dropped', value: 'dropped' },
 ]
-const MOVIE_STATUS_FILTERS: { label: string; value: MovieStatus | 'all' }[] = [
+const MOVIE_STATUS_FILTERS: { label: string; value: MovieStatus | 'all' | 'watching' }[] = [
   { label: 'All', value: 'all' },
   { label: 'Watchlist', value: 'plantowatch' },
+  { label: 'Watching', value: 'watching' },
   { label: 'Watched', value: 'completed' },
   { label: 'Dropped', value: 'dropped' },
 ]
@@ -44,7 +48,7 @@ interface Props {
 function MovieGrid({ movies, loading, onSelect, viewMode }: { movies: Movie[]; loading: boolean; onSelect: (m: Movie) => void; viewMode: string }) {
   if (loading) {
     return (
-      <div className={`pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
+      <div className={`poster-grid pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
         {Array.from({ length: 12 }).map((_, i) => (
           <div key={i} className="aspect-[2/3] rounded-2xl bg-[#111111] animate-pulse" />
         ))}
@@ -64,7 +68,7 @@ function MovieGrid({ movies, loading, onSelect, viewMode }: { movies: Movie[]; l
     return (
       <div className="space-y-2 pt-2">
         {movies.map(m => {
-          const cfg = MOVIE_STATUS_CONFIG[m.status] ?? MOVIE_STATUS_CONFIG['plantowatch']
+          const cfg = queueConfig(m)
           const poster = m.posterPath ? `https://image.tmdb.org/t/p/w185${m.posterPath}` : null
           return (
             <button
@@ -87,12 +91,7 @@ function MovieGrid({ movies, loading, onSelect, viewMode }: { movies: Movie[]; l
                 </div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
-                {m.rtRating && (
-                  <span className="text-[10px] font-semibold text-white"><span className="text-[#FA320A]">RT</span> {m.rtRating}</span>
-                )}
-                {m.imdbRating && (
-                  <span className="text-[10px] font-semibold text-white"><span className="text-[#F5C518]">IMDb</span> {m.imdbRating}</span>
-                )}
+                <LibraryRatings item={m} />
               </div>
             </button>
           )
@@ -101,49 +100,8 @@ function MovieGrid({ movies, loading, onSelect, viewMode }: { movies: Movie[]; l
     )
   }
   return (
-    <div className={`pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
-      {movies.map(m => {
-        const cfg = MOVIE_STATUS_CONFIG[m.status] ?? MOVIE_STATUS_CONFIG['plantowatch']
-        const poster = m.posterPath ? `https://image.tmdb.org/t/p/w342${m.posterPath}` : null
-        return (
-          <button
-            key={m.id ?? m.tmdbId}
-            onClick={() => onSelect(m)}
-            className="relative aspect-[2/3] rounded-2xl overflow-hidden text-left"
-            style={{ transform: 'translateZ(0)' }}
-          >
-            {poster ? (
-              <img src={poster} alt={m.title} loading="lazy" className="w-full h-full object-cover" draggable={false} />
-            ) : (
-              <div className="w-full h-full bg-[#1C1C1E] flex items-center justify-center p-3">
-                <span className="text-xs text-[#48484A] text-center leading-snug font-medium">{m.title}</span>
-              </div>
-            )}
-            <div
-              className="absolute inset-0 pointer-events-none"
-              style={{ background: `radial-gradient(circle at 0% 100%, ${cfg.color}99 0%, transparent 38%)` }}
-            />
-            <div
-              className="absolute pointer-events-none"
-              style={{ bottom: 0, left: 0, width: 16, height: 16, borderLeft: `2px solid ${cfg.color}`, borderBottom: `2px solid ${cfg.color}`, borderBottomLeftRadius: 16 }}
-            />
-            <div className="absolute right-1.5 bottom-1.5 flex flex-col items-end gap-0.5">
-              {m.rtRating && (
-                <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75 leading-tight backdrop-blur-sm flex items-center gap-0.5">
-                  <span className="text-[#FA320A]">RT</span>
-                  <span className="text-white"> {m.rtRating}</span>
-                </div>
-              )}
-              {m.imdbRating && (
-                <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75 leading-tight backdrop-blur-sm">
-                  <span className="text-[#F5C518]">IMDb</span>
-                  <span className="text-white"> {m.imdbRating}</span>
-                </div>
-              )}
-            </div>
-          </button>
-        )
-      })}
+    <div className={`poster-grid pt-2 ${viewMode === 'big' ? 'grid grid-cols-2 gap-3' : 'grid grid-cols-3 gap-2.5'}`}>
+      {movies.map(m => <PosterCard key={m.id ?? m.tmdbId} item={m} onOpen={() => onSelect(m)} />)}
     </div>
   )
 }
@@ -155,10 +113,10 @@ export function LibraryTab({
   allMovies, onMovieSelect,
   viewMode, importBanner,
 }: Props) {
-  const [filter, setFilter] = useState<SeriesStatus | 'all'>('all')
+  const [filter, setFilter] = useState<SeriesStatus | 'all' | 'watchlist'>('all')
   const [sort, setSort] = useState<SortKey>('title')
   const [mediaMode, setMediaMode] = useState<'tv' | 'movie'>('tv')
-  const [movieFilter, setMovieFilter] = useState<MovieStatus | 'all'>('all')
+  const [movieFilter, setMovieFilter] = useState<MovieStatus | 'all' | 'watching'>('all')
   const [minRating, setMinRating] = useState<number | null>(null)
   const [genreFilter, setGenreFilter] = useState<number | null>(null)
   const [showFilterSheet, setShowFilterSheet] = useState(false)
@@ -179,15 +137,15 @@ export function LibraryTab({
   }
 
   const filtered = sorted(
-    (filter === 'all' ? series : series.filter(s => s.status === filter))
+    (filter === 'all' ? series : series.filter(s => (s.queue === 'caughtup' ? 'plantowatch' : s.queue ?? s.status) === filter))
       .filter(s => minRating == null || parseFloat(s.imdbRating ?? '0') >= minRating)
-      .filter(s => genreFilter == null || s.genres?.some(g => g.id === genreFilter))
+      .filter(s => genreFilter == null || s.genreIds?.includes(genreFilter))
   )
 
   const filteredMovies = [...allMovies]
-    .filter(m => movieFilter === 'all' || m.status === movieFilter)
+    .filter(m => movieFilter === 'all' || (m.queue === 'watchlist' ? 'plantowatch' : m.queue ?? m.status) === movieFilter)
     .filter(m => minRating == null || parseFloat(m.imdbRating ?? '0') >= minRating)
-    .filter(m => genreFilter == null || m.genres?.some(g => g.id === genreFilter))
+    .filter(m => genreFilter == null || m.genreIds?.includes(genreFilter))
     .sort((a, b) => {
       if (sort === 'title') return a.title.localeCompare(b.title)
       if (sort === 'added') return b.addedAt.getTime() - a.addedAt.getTime()
@@ -235,7 +193,10 @@ export function LibraryTab({
               return (
                 <button
                   key={mode}
-                  onClick={() => setMediaMode(mode)}
+                  onClick={() => {
+                    if (mode !== mediaMode) { setMediaMode(mode); setGenreFilter(null); setListId(null) }
+                    if (mode === 'movie' && sort === 'nextEpisode') setSort('title')
+                  }}
                   className="flex-1 flex flex-col items-center pb-2.5 pt-1 relative transition-colors"
                 >
                   <span className={`text-sm font-semibold transition-colors ${isActive ? 'text-[#F5F5F7]' : 'text-[#48484A]'}`}>
@@ -261,7 +222,7 @@ export function LibraryTab({
                 {duplicates.length}
               </button>
             )}
-            {!migrationDone && (
+            {!migrationDone && series.some(s => s.queue === 'completed') && (
               <button
                 onClick={onShowMigration}
                 className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium bg-[rgba(var(--accent-rgb),0.1)] text-[var(--color-accent)] border border-[rgba(var(--accent-rgb),0.2)] active:bg-[rgba(var(--accent-rgb),0.18)] transition-colors"
@@ -273,12 +234,11 @@ export function LibraryTab({
           </div>
         </div>
 
-        {/* Controls row: sort + filter button */}
-        <div className="flex items-center gap-2">
+        {listId == null && <div className="flex items-center gap-2">
           <div className="flex items-center gap-1.5">
             <SlidersHorizontal className="w-3.5 h-3.5 text-[#48484A]" />
             <select
-              value={sort}
+              aria-label="Sort library" value={sort}
               onChange={e => setSort(e.target.value as SortKey)}
               className="bg-transparent text-xs text-[#8E8E93] outline-none"
             >
@@ -307,7 +267,7 @@ export function LibraryTab({
               </span>
             )}
           </button>
-        </div>
+        </div>}
 
         {/* Listas propias, solo en películas */}
         {mediaMode === 'movie' && (
@@ -321,10 +281,12 @@ export function LibraryTab({
           <div className="pt-3">{importBanner}</div>
         )}
         <div className="px-4">
+          {genreFilter != null && listId == null && (mediaMode === 'tv' ? series : allMovies).some(item => !item.genreIds) &&
+            <p className="text-xs text-[#8E8E93] py-2">Some titles still need genre data. Results may be incomplete.</p>}
           {mediaMode === 'tv' ? (
             <SeriesGrid series={filtered} loading={loading} onSelect={onSelect} viewMode={viewMode} />
           ) : (
-            <MovieGrid movies={listId != null ? listMovies : filteredMovies} loading={false} onSelect={onMovieSelect} viewMode={viewMode} />
+            <MovieGrid movies={listId != null ? listMovies : filteredMovies} loading={loading} onSelect={onMovieSelect} viewMode={viewMode} />
           )}
         </div>
       </div>
@@ -334,7 +296,7 @@ export function LibraryTab({
         <>
           <div className="fixed inset-0 z-30" onClick={() => setShowFilterSheet(false)} />
           <div
-            className="fixed left-0 right-0 bottom-0 z-40 bg-[#1C1C1E] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-y-auto"
+            role="dialog" aria-modal="true" aria-label="Library filters" className="fixed left-0 right-0 bottom-0 z-40 bg-[#1C1C1E] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-y-auto"
             style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 16px)', maxHeight: '75vh' }}
           >
             <div className="sticky top-0 bg-[#1C1C1E] flex items-center justify-between px-4 pt-4 pb-3 border-b border-white/6 z-10">
@@ -346,7 +308,7 @@ export function LibraryTab({
                   </button>
                 )}
                 <button
-                  onClick={() => setShowFilterSheet(false)}
+                  aria-label="Close" onClick={() => setShowFilterSheet(false)}
                   className="w-7 h-7 flex items-center justify-center rounded-full bg-white/8"
                 >
                   <X className="w-3.5 h-3.5 text-[#8E8E93]" />

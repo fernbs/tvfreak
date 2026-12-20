@@ -1,3 +1,4 @@
+import { SegmentedProgress } from './SegmentedProgress'
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { X, Check, SkipForward, Download, ChevronRight, Film, Search } from 'lucide-react'
 import { toast } from 'sonner'
@@ -157,6 +158,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
 
     setBulkFailed(failed)
     setBulkError(firstError)
+    if (failed) { setStage('summary'); return }
 
     // Verify actual DB count so we know if saves landed
     try {
@@ -227,7 +229,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
     <>
       <div className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm" onClick={onClose} />
       <div
-        className="fixed left-0 right-0 bottom-0 z-50 bg-[#111111] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-hidden"
+        role="dialog" aria-modal="true" aria-label="MovieImportSheet" className="fixed left-0 right-0 bottom-0 z-50 bg-[#111111] rounded-t-2xl shadow-2xl border-t border-white/8 overflow-hidden"
         style={{ paddingBottom: 'max(env(safe-area-inset-bottom), 20px)', maxHeight: '90vh' }}
       >
         {/* Header */}
@@ -241,7 +243,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
               {stage === 'done' && 'Import Complete'}
             </span>
           </div>
-          <button onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-full bg-white/8">
+          <button aria-label="Close" onClick={onClose} className="w-7 h-7 flex items-center justify-center rounded-full bg-white/8">
             <X className="w-3.5 h-3.5 text-[#8E8E93]" />
           </button>
         </div>
@@ -259,6 +261,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
         )}
 
         {/* ── Summary ── */}
+        {bulkFailed > 0 && stage === 'summary' && <p role="alert" className="p-4 text-rose-300">Could not save {bulkFailed} films. Retry to finish importing.</p>}
         {data && stage === 'summary' && (
           <div className="px-5 py-5 overflow-y-auto">
             <p className="text-[#8E8E93] text-sm mb-5">
@@ -301,12 +304,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
               {bulkProgress} / {bulkTotal}
             </p>
             <p className="text-[#48484A] text-xs">Adding movies to your library…</p>
-            <div className="w-full h-1 bg-white/6 rounded-full mt-2">
-              <div
-                className="h-full bg-[var(--color-accent)] rounded-full transition-all duration-200"
-                style={{ width: `${bulkTotal > 0 ? (bulkProgress / bulkTotal) * 100 : 0}%` }}
-              />
-            </div>
+            <SegmentedProgress className="w-full mt-2" percent={bulkTotal > 0 ? 100 * bulkProgress / bulkTotal : 0} label="Adding movies" />
           </div>
         )}
 
@@ -411,7 +409,7 @@ export function MovieImportSheet({ onClose, onImportDone }: Props) {
               </div>
             )}
             <button
-              onClick={onClose}
+              aria-label="Close" onClick={onClose}
               className="mt-2 px-8 py-3 rounded-2xl bg-[var(--color-accent)] text-white text-sm font-bold active:opacity-80 transition-opacity"
             >
               Go to Library
@@ -473,7 +471,7 @@ export function useMovieImport(moviesCount = 0) {
   }, [moviesCount, importDone])
 
   useEffect(() => {
-    if (importDone) return
+    if (importDone || import.meta.env.BASE_URL.includes('/alfon/')) return
     fetch(IMPORT_JSON_URL)
       .then(r => r.json())
       .then((d: ImportData) => { if (d?.movies?.length) setImportData(d) })

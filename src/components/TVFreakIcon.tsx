@@ -1,3 +1,5 @@
+import { useId } from 'react'
+
 interface Props {
   size?: number
   className?: string
@@ -6,6 +8,7 @@ interface Props {
 // 10-col × 11-row pixel skull. P=8, offsetX=10, offsetY=6 inside 100×100 viewBox.
 // Eyes are cross (+) shaped — corners stay filled. Symmetric around col 4.5.
 export function TVFreakIcon({ size = 24, className }: Props) {
+  const gradient = useId()
   return (
     <svg
       xmlns="http://www.w3.org/2000/svg"
@@ -15,7 +18,12 @@ export function TVFreakIcon({ size = 24, className }: Props) {
       className={className}
     >
       <rect width="100" height="100" rx="22" fill="#0D0D0D"/>
-      <g fill="var(--color-accent)">
+      <defs>
+        <linearGradient id={gradient} gradientUnits="userSpaceOnUse" x1="30" y1="8" x2="53" y2="100">
+          <stop stopColor="var(--color-accent)"/><stop offset="1" stopColor="var(--accent-end)"/>
+        </linearGradient>
+      </defs>
+      <g fill={`url(#${gradient})`}>
         {/* Row 0: cranium top — cols 2-7 (6 wide) */}
         <rect x="26" y="6"  width="48" height="8"/>
         {/* Row 1: cols 1-8 (8 wide) */}

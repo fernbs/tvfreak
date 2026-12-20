@@ -1,12 +1,13 @@
+import { Related, asMovie } from './Recommendations'
 import { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence, useDragControls } from 'framer-motion'
 import { X, Loader2, Plus, Play } from 'lucide-react'
-import { getMovieDetails, getMovieRecommendations, getMovieWatchProviders, getMovieExternalIds, getRatings, getTrailerKey, posterUrl, IMG_BASE } from '../lib/tmdb'
+import { getMovieDetails, getMovieWatchProviders, getMovieExternalIds, getRatings, getTrailerKey, posterUrl, IMG_BASE } from '../lib/tmdb'
 import { getCountry } from '../lib/settings'
 import { addMovie, updateMovie, deleteMovie } from '../lib/api'
 import { formatAirDate } from '../lib/utils'
 import { AddToList } from './AddToList'
-import type { Movie, MovieStatus, TmdbMovieDetail, TmdbSearchResult, WatchProvider } from '../types'
+import type { Movie, MovieStatus, TmdbMovieDetail, WatchProvider } from '../types'
 import { MOVIE_STATUS_CONFIG } from '../types'
 import { toast } from 'sonner'
 
@@ -15,23 +16,6 @@ interface Props {
   onClose: () => void
   onUpdated: () => void
   onSelect: (m: Movie) => void
-}
-
-function recToMovie(r: TmdbSearchResult): Movie {
-  return {
-    tmdbId: r.id,
-    title: r.name,
-    status: 'plantowatch',
-    posterPath: r.poster_path ?? null,
-    overview: r.overview ?? null,
-    releaseDate: r.first_air_date ?? null,
-    runtime: null,
-    notes: '',
-    imdbRating: null,
-    rtRating: null,
-    addedAt: new Date(),
-    updatedAt: new Date(),
-  }
 }
 
 function formatRuntime(mins: number | null): string {
@@ -46,7 +30,6 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
   const dragControls = useDragControls()
   const [detail, setDetail] = useState<TmdbMovieDetail | null>(null)
   const [loadingDetail, setLoadingDetail] = useState(false)
-  const [recommendations, setRecommendations] = useState<TmdbSearchResult[]>([])
   const [providers, setProviders] = useState<{ flatrate: WatchProvider[]; free: WatchProvider[] }>({ flatrate: [], free: [] })
   const [trailerKey, setTrailerKey] = useState<string | null>(null)
   const [imdbId, setImdbId] = useState<string | null>(null)
@@ -64,10 +47,9 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
 
   useEffect(() => {
     setMinimized(false)
-    if (!movie?.tmdbId) { setDetail(null); setRecommendations([]); setTrailerKey(null); setImdbId(null); setRtRating(null); setMcRating(null); setRatingsLoaded(false); return }
+    if (!movie?.tmdbId) { setDetail(null); setTrailerKey(null); setImdbId(null); setRtRating(null); setMcRating(null); setRatingsLoaded(false); return }
     setLoadingDetail(true)
     setDetail(null)
-    setRecommendations([])
     setTrailerKey(null)
     setImdbId(null)
     setRtRating(null)
@@ -77,11 +59,9 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
 
     Promise.all([
       getMovieDetails(movie.tmdbId),
-      getMovieRecommendations(movie.tmdbId),
       getMovieWatchProviders(movie.tmdbId, getCountry()),
-    ]).then(([d, recs, prov]) => {
+    ]).then(([d, prov]) => {
       setDetail(d)
-      setRecommendations(recs.slice(0, 12))
       setProviders({ flatrate: prov.flatrate, free: prov.free })
       if (movie.tmdbId) {
         getMovieExternalIds(movie.tmdbId).then(ext => {
@@ -95,20 +75,20 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
               if (movie.id) {
                 const ratingUpdates: Partial<Movie> = {}
                 if (imdb && imdb !== movie.imdbRating) ratingUpdates.imdbRating = imdb
-                if (rt) ratingUpdates.rtRating = rt
+                if (rt && rt !== movie.rtRating) ratingUpdates.rtRating = rt
                 if (Object.keys(ratingUpdates).length > 0) {
-                  updateMovie(movie.id, ratingUpdates).then(() => onUpdated())
+                  updateMovie(movie.id, ratingUpdates).then(() => onUpdated()).catch(() => {})
                 }
               }
             })
           } else {
             setRatingsLoaded(true)
           }
-        })
+        }).catch(() => setRatingsLoaded(true))
       } else {
         setRatingsLoaded(true)
       }
-    }).finally(() => setLoadingDetail(false))
+    }).catch(() => toast.error('Could not load film details')).finally(() => setLoadingDetail(false))
   }, [movie?.tmdbId])
 
   useEffect(() => {
@@ -122,7 +102,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
       await updateMovie(movie.id, { status })
       toast.success(`Moved to ${MOVIE_STATUS_CONFIG[status].label}`)
       onUpdated()
-    } finally { setSaving(false) }
+    } catch { toast.error('Could not save the change. Refresh and retry.') } finally { setSaving(false) }
   }
 
   async function handleAdd() {
@@ -140,6 +120,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
         runtime: detail?.runtime ?? null,
         notes: '',
         imdbRating: displayRating,
+        genreIds: detail?.genres?.map(g => g.id),
         rtRating,
         addedAt: new Date(),
         updatedAt: new Date(),
@@ -147,7 +128,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
       toast.success(`"${movie.title}" added to watchlist`)
       onUpdated()
       onSelect({ ...movie, id, status: 'plantowatch', imdbRating: displayRating, rtRating })
-    } finally { setAdding(false) }
+    } catch { toast.error('Could not save the change. Refresh and retry.') } finally { setAdding(false) }
   }
 
   async function handleDelete() {
@@ -159,7 +140,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
       toast.success(`"${movie.title}" removed`)
       onUpdated()
       onClose()
-    } finally { setDeleting(false) }
+    } catch { toast.error('Could not save the change. Refresh and retry.') } finally { setDeleting(false) }
   }
 
   const poster = posterUrl(detail?.poster_path ?? movie?.posterPath ?? null, 'w500')
@@ -198,7 +179,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                 else if (info.velocity.y > 200 || info.offset.y > 60) setMinimized(true)
               }
             }}
-            className="fixed inset-x-0 bottom-0 z-50 flex flex-col bg-[#111111] rounded-t-3xl overflow-hidden"
+            role="dialog" aria-modal="true" aria-label="Movie details" className="fixed inset-x-0 bottom-0 z-50 flex flex-col bg-[#111111] rounded-t-3xl overflow-hidden"
             style={{ maxHeight: '94dvh' }}
             initial={{ y: '100%' }}
             animate={{ y: minimized ? 'calc(100% - 80px)' : 0 }}
@@ -216,7 +197,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
 
             {/* Close button */}
             <button
-              onClick={onClose}
+              aria-label="Close" onClick={onClose}
               className="absolute top-4 right-4 z-10 w-8 h-8 flex items-center justify-center rounded-full bg-white/8 active:bg-white/15"
             >
               <X className="w-4 h-4 text-[#8E8E93]" />
@@ -259,7 +240,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                           <span className="font-medium leading-none text-white">{displayRating}</span>
                         </a>
                       )}
-                      {ratingsLoaded && rtRating && (
+                      {(ratingsLoaded || movie.rtRating) && (rtRating || movie.rtRating) && (
                         <a
                           href={`https://www.rottentomatoes.com/search?search=${encodeURIComponent(movie?.title ?? '')}`}
                           target="_blank"
@@ -267,7 +248,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                           className="inline-flex items-center gap-1 px-2 py-[3px] bg-white/6 border border-white/10 rounded-full text-xs active:opacity-70 transition-opacity"
                         >
                           <span className="leading-none" style={{ fontSize: '12px' }}>🍅</span>
-                          <span className="font-medium leading-none text-white">{rtRating}</span>
+                          <span className="font-medium leading-none text-white">{rtRating ?? movie.rtRating}</span>
                         </a>
                       )}
                       {mcRating && (
@@ -296,7 +277,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                       <button
                         key={s}
                         onClick={() => handleStatusChange(s)}
-                        disabled={saving}
+                        disabled={saving || (movie.queue === 'watching' && s === 'plantowatch')}
                         className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-semibold border transition-colors ${
                           currentStatus === s
                             ? ''
@@ -308,7 +289,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                           color: cfg.color,
                         } : {}}
                       >
-                        {cfg.label}
+                        {movie.queue === 'watching' && s === 'plantowatch' ? 'Watching · ' + Math.round(movie.progress ?? 0) + '%' : cfg.label}
                       </button>
                     ))}
                   </div>
@@ -426,38 +407,7 @@ export function MovieDetailPanel({ movie, onClose, onUpdated, onSelect }: Props)
                 </div>
               )}
 
-              {/* Recommendations */}
-              {recommendations.length > 0 && (
-                <div className="mb-5">
-                  <p className="text-[10px] text-[#48484A] mb-2.5 uppercase tracking-widest font-semibold px-4">More like this</p>
-                  <div className="flex gap-2.5 overflow-x-auto px-4 pb-2" style={{ scrollbarWidth: 'none' }}>
-                    {recommendations.map(r => (
-                      <button
-                        key={r.id}
-                        onClick={() => onSelect(recToMovie(r))}
-                        className="shrink-0 w-[72px] text-left active:opacity-70 transition-opacity"
-                      >
-                        <div className="w-[72px] h-[108px] rounded-xl overflow-hidden bg-[#1C1C1E] mb-1.5 relative">
-                          {r.poster_path ? (
-                            <img src={posterUrl(r.poster_path, 'w185') ?? ''} alt={r.name} className="w-full h-full object-cover" loading="lazy" />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center p-1">
-                              <span className="text-[8px] text-[#48484A] text-center">{r.name}</span>
-                            </div>
-                          )}
-                          {(r.vote_average ?? 0) > 0 && (
-                            <div className="absolute top-1 left-1 px-1 rounded bg-black/65 flex items-center gap-px">
-                              <span className="text-[var(--color-accent)] leading-none" style={{ fontSize: '9px' }}>★</span>
-                              <span className="text-white font-semibold leading-none" style={{ fontSize: '9px' }}>{r.vote_average!.toFixed(1)}</span>
-                            </div>
-                          )}
-                        </div>
-                        <p className="text-[9px] text-[#8E8E93] leading-tight line-clamp-2">{r.name}</p>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {!!movie.tmdbId && <div className="px-4"><Related kind="movie" id={movie.tmdbId} onSelect={r=>onSelect(asMovie(r))}/></div>}
 
               {/* Delete button */}
               {isInLibrary && (

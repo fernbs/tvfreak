@@ -1,7 +1,14 @@
+import { LibraryRatings } from './RatingBadges'
+import { ForYou } from './Recommendations'
+import { toast } from 'sonner'
+import { Spotlight } from './Spotlight'
+import { PosterCard } from './SeriesCard'
+import { localDate } from '../lib/utils'
 import { useState, useRef, useEffect } from 'react'
 import { Calendar, ChevronLeft, ChevronRight, ChevronDown, Tv } from 'lucide-react'
 import type { Series, Movie, MovieList, MovieListItem } from '../types'
 import { getLists, getAllListItems } from '../lib/api'
+import { queueOf as queue } from '../types'
 import { HomeListSections } from './HomeListSections'
 import { LISTS_CHANGED } from './ListChips'
 import { SeriesGrid } from './SeriesGrid'
@@ -12,16 +19,14 @@ import type { ViewMode } from '../lib/useViewMode'
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 interface Props {
+  onExplore:()=>void
+  onSearch: () => void
   series: Series[]
   loading: boolean
   onSelect: (s: Series) => void
   allMovies: Movie[]
   onMovieSelect: (m: Movie) => void
   viewMode: ViewMode
-}
-
-function toDateStr(d: Date): string {
-  return d.toISOString().slice(0, 10)
 }
 
 function addMonths(date: Date, n: number): Date {
@@ -31,8 +36,8 @@ function addMonths(date: Date, n: number): Date {
   return d
 }
 
-export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, viewMode }: Props) {
-  const [view, setView] = useState<'watching' | 'upcoming'>('watching')
+export function HomeTab({ onExplore, onSearch, series, loading, onSelect, allMovies, onMovieSelect, viewMode }: Props) {
+  const [view, setView] = useState<'watching' | 'watchlist' | 'upcoming'>('watching')
   const [calMonth, setCalMonth] = useState(() => {
     const d = new Date()
     d.setDate(1)
@@ -47,24 +52,33 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
 
   // Listas de películas: se leen al abrir y cada vez que cambia una (AddToList, ListChips)
   useEffect(() => {
-    const load = () => {
-      getLists().then(setLists)
-      getAllListItems().then(setMovieListItems)
+    if (loading) return
+    let revision = 0
+    const load = async () => {
+      if (document.hidden) return
+      const request = ++revision
+      try {
+        const [lists,items] = await Promise.all([getLists(),getAllListItems()])
+        if (request === revision) { setLists(lists); setMovieListItems(items) }
+      } catch { if (request === revision) toast.error('Could not refresh film lists') }
     }
-    load()
+    void load()
     window.addEventListener(LISTS_CHANGED, load)
-    return () => window.removeEventListener(LISTS_CHANGED, load)
-  }, [])
+    document.addEventListener('visibilitychange', load)
+    return () => {
+      revision++
+      window.removeEventListener(LISTS_CHANGED, load)
+      document.removeEventListener('visibilitychange', load)
+    }
+  }, [loading])
 
   const today = new Date()
-  const todayStr = toDateStr(today)
+  const todayStr = localDate(today)
 
   const episodeMap = new Map<string, Series[]>()
   for (const s of series) {
-    const filteredFutureDates = (s.futureDates ?? []).filter(d => d >= todayStr)
-    const dates = filteredFutureDates.length > 0
-      ? filteredFutureDates
-      : (s.nextEpisodeDate && s.nextEpisodeDate >= todayStr ? [s.nextEpisodeDate] : [])
+    if (s.status === 'dropped' || s.status === 'completed') continue
+    const dates = new Set([...(s.futureDates ?? []),s.nextEpisodeDate].filter((d): d is string => !!d && d >= todayStr))
     for (const d of dates) {
       if (!episodeMap.has(d)) episodeMap.set(d, [])
       if (!episodeMap.get(d)!.find(x => x.id === s.id)) episodeMap.get(d)!.push(s)
@@ -73,14 +87,14 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
 
   const movieDateMap = new Map<string, Movie[]>()
   for (const m of allMovies) {
-    if (!m.id || !m.releaseDate || m.releaseDate < todayStr) continue
+    if (m.status !== 'plantowatch' || !m.id || !m.releaseDate || m.releaseDate < todayStr) continue
     if (!movieDateMap.has(m.releaseDate)) movieDateMap.set(m.releaseDate, [])
     movieDateMap.get(m.releaseDate)!.push(m)
   }
 
   type UpcomingItem = { date: string; series: Series } | { date: string; movie: Movie }
   const allUpcoming: UpcomingItem[] = []
-  const sortedEventDates = [...new Set([...[...episodeMap.keys()], ...[...movieDateMap.keys()]])].sort()
+  const sortedEventDates = [...new Set([...episodeMap.keys(), ...movieDateMap.keys()])].sort()
   for (const date of sortedEventDates) {
     for (const s of (episodeMap.get(date) ?? [])) allUpcoming.push({ date, series: s })
     for (const m of (movieDateMap.get(date) ?? [])) allUpcoming.push({ date, movie: m })
@@ -94,26 +108,20 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
       ]
     : allUpcoming.filter(item => item.date.startsWith(calMonthPrefix))
 
-  const watchingNow = series
-    .filter(s =>
-      s.status === 'watching' ||
-      (s.status === 'plantowatch' && s.nextEpisodeDate != null && s.nextEpisodeDate <= todayStr)
-    )
-    .sort((a, b) => {
-      const aDate = a.nextEpisodeDate ? new Date(a.nextEpisodeDate).getTime() : Infinity
-      const bDate = b.nextEpisodeDate ? new Date(b.nextEpisodeDate).getTime() : Infinity
-      if (aDate !== bDate) return aDate - bDate
-      return a.title.localeCompare(b.title)
-    })
-
-  // Las películas que están en alguna lista salen en la sección de su lista, no en "Films"
-  const inAList = new Set(movieListItems.map(it => it.tmdbId))
-  const hasListSections = lists.some(l => movieListItems.some(it => it.listId === l.id))
-
-  const watchingMovies = allMovies
-    .filter(m => m.status === 'plantowatch' && m.releaseDate != null && m.releaseDate <= todayStr)
-    .filter(m => m.tmdbId == null || !inAList.has(m.tmdbId))
-    .sort((a, b) => (b.releaseDate ?? '').localeCompare(a.releaseDate ?? ''))
+  const watchlist = view === 'watchlist'
+  const recent = (item: Series | Movie) => watchlist ? item.addedAt.getTime()
+    : item.pausedAt ? Date.parse(item.pausedAt) : item.updatedAt.getTime()
+  const byRecent = (a: Series | Movie,b: Series | Movie) => recent(b) - recent(a) || a.title.localeCompare(b.title)
+  const watchingNow = series.filter(s => queue(s) === view).sort(byRecent)
+  const started = new Set(allMovies.filter(m => queue(m) !== 'watchlist').map(m => m.tmdbId))
+  const savedItems = movieListItems.filter(it => !started.has(it.tmdbId))
+  const inAList = new Set(savedItems.map(it => it.tmdbId))
+  const hasListSections = watchlist && lists.some(l => savedItems.some(it => it.listId === l.id))
+  const watchingMovies = allMovies.filter(m => queue(m) === view)
+    .filter(m => !watchlist || !m.tmdbId || !inAList.has(m.tmdbId)).sort(byRecent)
+  const featured = viewMode === 'list' || watchlist ? null : watchingNow[0]
+  const others = watchingNow.filter(s => s !== featured)
+  const hasSaved = series.some(s => queue(s) === 'watchlist') || allMovies.some(m => queue(m) === 'watchlist') || savedItems.length > 0
 
   const year = calMonth.getFullYear()
   const month = calMonth.getMonth()
@@ -138,31 +146,16 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
 
   return (
     <div className="flex flex-col h-full">
-      {/* Sticky sub-header */}
-      <div className="shrink-0 px-4 pb-3 bg-black">
-        {/* Segmented control */}
-        <div className="flex bg-white/5 rounded-2xl p-1 gap-1">
-          <button
-            onClick={() => setView('watching')}
-            className={`flex-1 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
-              view === 'watching'
-                ? 'bg-[#1C1C1E] text-[#F5F5F7] shadow'
-                : 'text-[#48484A]'
-            }`}
-          >
-            Watching now
-          </button>
-          <button
-            onClick={() => setView('upcoming')}
-            className={`flex-1 py-2 rounded-xl text-sm font-medium transition-all duration-200 ${
-              view === 'upcoming'
-                ? 'bg-[#1C1C1E] text-[#F5F5F7] shadow'
-                : 'text-[#48484A]'
-            }`}
-          >
-            Upcoming
-          </button>
-        </div>
+      <div className="home-switch">
+        <button aria-pressed={view === 'watching'} onClick={() => { setView('watching'); scrollRef.current?.scrollTo(0,0) }}>
+          Watching now
+        </button>
+        <button aria-pressed={watchlist} onClick={() => { setView('watchlist'); scrollRef.current?.scrollTo(0,0) }}>
+          Watchlist
+        </button>
+        <button aria-pressed={view === 'upcoming'} onClick={() => { setView('upcoming'); scrollRef.current?.scrollTo(0,0) }}>
+          Upcoming
+        </button>
       </div>
 
       {/* Scrollable content */}
@@ -171,24 +164,29 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
         className="flex-1 overflow-y-auto overscroll-contain px-4 pb-6 min-h-0"
       >
         {loading ? (
-          <p className="text-sm text-[#48484A] py-12 text-center">Loading...</p>
-        ) : view === 'watching' ? (
+          <SeriesGrid series={[]} loading onSelect={onSelect} viewMode={viewMode} />
+        ) : view !== 'upcoming' ? (
           watchingNow.length === 0 && watchingMovies.length === 0 && !hasListSections ? (
             <div className="py-16 text-center">
               <Tv className="w-10 h-10 text-[#2C2C2E] mx-auto mb-3" />
-              <p className="text-sm text-[#48484A]">Nothing actively watching right now.</p>
-              <p className="text-xs text-[#2C2C2E] mt-1">Series you're mid-way through will appear here.</p>
+              <h2 className="text-xl font-semibold">{watchlist ? 'No saved titles yet' : 'Nothing in progress'}</h2>
+              <p className="text-sm text-[#8E8E93] mt-2">{watchlist ? 'Save a title here to start it later.' : 'Series and films you start appear here.'}</p>
+              {!watchlist && hasSaved
+                ? <button onClick={() => setView('watchlist')} className="spotlight-action mt-5">Open watchlist</button>
+                : <button onClick={onSearch} className="spotlight-action mt-5">Search titles</button>}
             </div>
           ) : (
             <div>
-              {watchingNow.length > 0 && (
-                <SeriesGrid series={watchingNow} loading={false} onSelect={onSelect} viewMode={viewMode} />
-              )}
+              {watchlist && <p className="text-sm text-[#8E8E93] mb-4">Saved for later. Started titles move to Watching now.</p>}
+              {featured && <Spotlight key={featured.id} item={featured} onSelect={onSelect} />}
+              {featured && <ForYou compact onExplore={onExplore}/>}
+              {others.length > 0 && <>
+                <h2 className="shelf-heading">Series <span>{others.length}</span></h2>
+                <SeriesGrid series={others} loading={false} onSelect={onSelect} viewMode={viewMode} />
+              </>}
               {watchingMovies.length > 0 && (
                 <div className={watchingNow.length > 0 ? 'mt-5' : ''}>
-                  {(watchingNow.length > 0 || hasListSections) && (
-                    <p className="text-xs text-[#48484A] uppercase tracking-wider font-medium mb-2 mt-1">Films</p>
-                  )}
+                  <h2 className="shelf-heading">Films <span>{watchingMovies.length}</span></h2>
                   {viewMode === 'list' ? (
                     <div className="space-y-2">
                       {watchingMovies.map(m => (
@@ -206,51 +204,26 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
                             <p className="text-sm font-medium text-[#F5F5F7] truncate">{m.title}</p>
                             <div className="flex items-center gap-2 mt-0.5">
                               <p className="text-[10px] text-[#48484A]">Film</p>
-                              {m.imdbRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#F5C518]">IMDb</span> {m.imdbRating}</span>}
-                              {m.rtRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#FA320A]">RT</span> {m.rtRating}</span>}
+                              <LibraryRatings item={m} />
                             </div>
                           </div>
                           <div className="shrink-0">
                             <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[rgba(var(--accent-rgb),0.12)] text-[var(--color-accent)] leading-tight">
-                              {formatAirDate(m.releaseDate!)}
+                              {m.progress ? Math.round(m.progress) + '% watched' : formatAirDate(m.releaseDate)}
                             </span>
                           </div>
                         </button>
                       ))}
                     </div>
                   ) : (
-                    <div className={`grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
-                      {watchingMovies.map(m => (
-                        <button
-                          key={m.id}
-                          onClick={() => onMovieSelect(m)}
-                          className="relative text-left active:opacity-70 transition-opacity"
-                        >
-                          <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#1C1C1E] mb-1 relative">
-                            {m.posterPath ? (
-                              <img src={posterUrl(m.posterPath, 'w342') ?? ''} alt={m.title} className="w-full h-full object-cover" loading="lazy" />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center p-2">
-                                <span className="text-[10px] text-[#48484A] text-center">{m.title}</span>
-                              </div>
-                            )}
-                            <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[rgba(var(--accent-rgb),0.12)] text-[var(--color-accent)] leading-tight backdrop-blur-sm">
-                              {formatAirDate(m.releaseDate!)}
-                            </div>
-                            <div className="absolute right-1.5 bottom-1.5 flex flex-col items-end gap-0.5">
-                              {m.rtRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#FA320A]">RT</span><span className="text-white"> {m.rtRating}</span></div>}
-                              {m.imdbRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#F5C518]">IMDb</span><span className="text-white"> {m.imdbRating}</span></div>}
-                            </div>
-                          </div>
-                          <p className={`text-[#8E8E93] leading-tight line-clamp-2 ${viewMode === 'big' ? 'text-[11px]' : 'text-[10px]'}`}>{m.title}</p>
-                        </button>
-                      ))}
+                    <div className={`poster-grid grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                      {watchingMovies.map(m => <PosterCard key={m.id} item={m} onOpen={() => onMovieSelect(m)} />)}
                     </div>
                   )}
                 </div>
               )}
               {/* Una sección por lista de películas, debajo de "Films" */}
-              <HomeListSections lists={lists} items={movieListItems} allMovies={allMovies} viewMode={viewMode} onMovieSelect={onMovieSelect} />
+              {watchlist && <HomeListSections lists={lists} items={savedItems} allMovies={allMovies} viewMode={viewMode} onMovieSelect={onMovieSelect} />}
             </div>
           )
         ) : (
@@ -260,13 +233,13 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
               {/* Month header */}
               <div className="flex items-center justify-between px-4 py-3.5">
                 <button
-                  onClick={() => { setCalMonth(addMonths(calMonth, -1)); setSelectedDate(null) }}
+                  aria-label="Previous month" onClick={() => { setCalMonth(addMonths(calMonth, -1)); setSelectedDate(null) }}
                   className="w-8 h-8 flex items-center justify-center rounded-lg text-[#48484A] active:bg-white/5 transition-colors"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <button
-                  onClick={() => setCalOpen(prev => !prev)}
+                  aria-expanded={calOpen} onClick={() => setCalOpen(prev => !prev)}
                   className="flex items-center gap-1.5 text-sm font-semibold text-[#F5F5F7] active:opacity-60 transition-opacity"
                 >
                   {monthLabel}
@@ -276,7 +249,7 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
                   />
                 </button>
                 <button
-                  onClick={() => { setCalMonth(addMonths(calMonth, 1)); setSelectedDate(null) }}
+                  aria-label="Next month" onClick={() => { setCalMonth(addMonths(calMonth, 1)); setSelectedDate(null) }}
                   className="w-8 h-8 flex items-center justify-center rounded-lg text-[#48484A] active:bg-white/5 transition-colors"
                 >
                   <ChevronRight className="w-4 h-4" />
@@ -286,6 +259,7 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
               {/* Collapsible grid */}
               <div
                 style={{
+                  visibility: calOpen ? 'visible' : 'hidden',
                   maxHeight: calOpen ? '320px' : '0px',
                   overflow: 'hidden',
                   transition: 'max-height 0.25s ease',
@@ -383,13 +357,7 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-[#F5F5F7] truncate">{title}</p>
-                        {isMovie && (
-                          <div className="flex items-center gap-2 mt-0.5">
-                            <p className="text-[10px] text-[#48484A]">Film</p>
-                            {item.movie.imdbRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#F5C518]">IMDb</span> {item.movie.imdbRating}</span>}
-                            {item.movie.rtRating && <span className="text-[10px] font-semibold text-white"><span className="text-[#FA320A]">RT</span> {item.movie.rtRating}</span>}
-                          </div>
-                        )}
+                        <LibraryRatings item={isMovie ? item.movie : item.series} />
                       </div>
                       <div className="shrink-0">
                         <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[rgba(var(--accent-rgb),0.12)] text-[var(--color-accent)] leading-tight">
@@ -410,39 +378,11 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
               </div>
             ) : (
               <div>
-                <div className={`grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                <div className={`poster-grid grid gap-2.5 ${viewMode === 'big' ? 'grid-cols-2' : 'grid-cols-3'}`}>
                   {listItems.slice(0, visibleCount).map((item, i) => {
                     const isMovie = 'movie' in item
-                    const title = isMovie ? item.movie.title : item.series.title
-                    const posterPath = isMovie ? item.movie.posterPath : item.series.posterPath
-                    const key = isMovie ? `m-${item.movie.id}-${item.date}-${i}` : `${item.series.id}-${item.date}-${i}`
-                    return (
-                    <button
-                      key={key}
-                      onClick={() => isMovie ? onMovieSelect(item.movie) : onSelect(item.series)}
-                      className="relative text-left active:opacity-70 transition-opacity"
-                    >
-                      <div className="aspect-[2/3] rounded-xl overflow-hidden bg-[#1C1C1E] mb-1 relative">
-                        {posterPath ? (
-                          <img src={posterUrl(posterPath, 'w342') ?? ''} alt={title} className="w-full h-full object-cover" loading="lazy" />
-                        ) : (
-                          <div className="w-full h-full flex items-center justify-center p-2">
-                            <span className="text-[10px] text-[#48484A] text-center">{title}</span>
-                          </div>
-                        )}
-                        <div className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[var(--color-accent)]/90 text-white leading-tight backdrop-blur-sm">
-                          {formatAirDate(item.date)}
-                        </div>
-                        {isMovie && (
-                          <div className="absolute right-1.5 bottom-1.5 flex flex-col items-end gap-0.5">
-                            {item.movie.rtRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#FA320A]">RT</span><span className="text-white"> {item.movie.rtRating}</span></div>}
-                            {item.movie.imdbRating && <div className="px-1 py-0.5 rounded text-[9px] font-semibold bg-black/75"><span className="text-[#F5C518]">IMDb</span><span className="text-white"> {item.movie.imdbRating}</span></div>}
-                          </div>
-                        )}
-                      </div>
-                      <p className={`text-[#8E8E93] leading-tight line-clamp-2 ${viewMode === 'big' ? 'text-[11px]' : 'text-[10px]'}`}>{title}</p>
-                    </button>
-                    )
+                    return <PosterCard key={i} item={isMovie ? item.movie : item.series} dateLabel={formatAirDate(item.date)}
+                      onOpen={() => isMovie ? onMovieSelect(item.movie) : onSelect(item.series)} />
                   })}
                 </div>
                 {visibleCount < listItems.length && (
@@ -457,6 +397,7 @@ export function HomeTab({ series, loading, onSelect, allMovies, onMovieSelect, v
             )}
           </div>
         )}
+        {!loading && view==='watching' && !featured && <ForYou compact onExplore={onExplore}/>}
       </div>
 
     </div>
