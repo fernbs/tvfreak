@@ -9,27 +9,26 @@ import { getAccentColor, applyAccentColor } from './lib/settings'
 applyAccentColor(getAccentColor(), false)
 setupNavigation()
 
-const isStandalone =
-  window.matchMedia('(display-mode: standalone)').matches ||
-  (navigator as Navigator & { standalone?: boolean }).standalone === true
+// Safari's desktop user agent can hide the device name. A phone-sized
+// touch screen still needs the compact menu when requesting a desktop site.
+const phone = /iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.maxTouchPoints > 1 && Math.min(screen.width, screen.height) < 540)
+document.documentElement.toggleAttribute('data-phone', phone && !document.documentElement.hasAttribute('data-tv'))
 
-const update = () => {
-  const vvh = window.visualViewport?.height ?? window.innerHeight
-  // In iOS standalone portrait, visualViewport.height = screen.height - status_bar.
-  // fixed;bottom:0 lands at the viewport bottom (physical y=793), not the screen
-  // bottom (physical y=852). Bleeding by that gap fills the space with nav background.
-  const isLandscape = window.matchMedia('(orientation: landscape)').matches
-  const bleed = isStandalone && !isLandscape ? Math.max(0, screen.height - vvh) : 0
-  // In standalone portrait, set --vvh to the full screen height so the in-flow
-  // nav's bleed area renders in the safe zone below the visual viewport.
-  const cssVvh = isStandalone && !isLandscape ? screen.height : vvh
-  document.documentElement.style.setProperty('--vvh', `${cssVvh}px`)
-  document.documentElement.style.setProperty('--nav-bleed', `${bleed}px`)
+// Only shrink for the keyboard. Normal viewport changes belong to CSS dvh.
+function fitKeyboard() {
+  const view = window.visualViewport
+  const editing = document.activeElement?.matches('input,textarea,[contenteditable=true]')
+  const root = document.documentElement
+  if (editing && view && view.scale === 1 && view.height < window.innerHeight - 100) {
+    root.style.setProperty('--keyboard-height', view.height + 'px')
+  } else {
+    root.style.removeProperty('--keyboard-height')
+  }
 }
-
-update()
-window.visualViewport?.addEventListener('resize', update)
-window.addEventListener('orientationchange', () => setTimeout(update, 100))
+window.visualViewport?.addEventListener('resize', fitKeyboard)
+document.addEventListener('focusin', fitKeyboard)
+document.addEventListener('focusout', fitKeyboard)
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {

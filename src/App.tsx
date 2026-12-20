@@ -6,7 +6,7 @@ import { useViewMode, type ViewMode } from './lib/useViewMode'
 import { ACCESS_REQUIRED, setLibraryKey, getAllSeries, getDuplicates, getAllMovies, type DuplicateGroup } from './lib/api'
 import { refreshLibrary } from './lib/refresh'
 import type { Series, Movie } from './types'
-import { BottomNav } from './components/BottomNav'
+import { BottomNav, PhoneMenu } from './components/BottomNav'
 import type { Tab } from './components/BottomNav'
 import { HomeTab } from './components/HomeTab'
 import { DetailPanel } from './components/DetailPanel'
@@ -111,10 +111,13 @@ export default function App() {
     window.addEventListener(ACCESS_REQUIRED,lock)
     void reload()
     const resume = () => { if (!document.hidden) void reload() }
+    const restore = (event: PageTransitionEvent) => { if (event.persisted) resume() }
+    window.addEventListener('pageshow', restore)
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('online', resume)
     return () => {
       refresh.current?.abort()
+      window.removeEventListener('pageshow', restore)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener(ACCESS_REQUIRED,lock)
       window.removeEventListener('online', resume)
@@ -179,6 +182,7 @@ export default function App() {
           >
             <Settings className="w-[18px] h-[18px] text-[#48484A]" />
           </button>
+          <PhoneMenu active={tab} onChange={setTab} />
         </div>
       </header>
 
