@@ -1,58 +1,34 @@
-const CACHE = 'tvfreak-v4'
-
+const prefix = 'tvfreak:' + self.registration.scope + ':'
+const cacheName = prefix + 'v6'
 self.addEventListener('install', () => self.skipWaiting())
-
-self.addEventListener('activate', e => {
-  e.waitUntil(
-    caches.keys()
-      .then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k))))
-      .then(() => self.clients.claim())
-  )
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    for (const key of await caches.keys()) {
+      if (key.startsWith(prefix) && key !== cacheName) await caches.delete(key)
+    }
+    await self.clients.claim()
+  })())
 })
 
-self.addEventListener('fetch', e => {
-  const { request } = e
-  if (request.method !== 'GET') return
-
+self.addEventListener('fetch', event => {
+  const {request} = event
   const url = new URL(request.url)
-
-  // Only intercept same-origin requests
-  if (url.origin !== self.location.origin) return
-
-  // HTML navigation: bypass HTTP/CDN cache entirely so the app always loads fresh
-  if (request.mode === 'navigate') {
-    e.respondWith(
-      fetch(new Request(request, { cache: 'no-store' }))
-        .then(res => {
-          caches.open(CACHE).then(c => c.put(request, res.clone()))
-          return res
-        })
-        .catch(() => caches.match(request))
-    )
-    return
-  }
-
-  // Hashed assets (/assets/foo.abc12345.js): cache first — content hash guarantees freshness
-  if (/\/assets\/[^/]+\.[a-f0-9]{8,}\.(js|css)/.test(url.pathname)) {
-    e.respondWith(
-      caches.match(request).then(cached => {
-        if (cached) return cached
-        return fetch(request).then(res => {
-          caches.open(CACHE).then(c => c.put(request, res.clone()))
-          return res
-        })
-      })
-    )
-    return
-  }
-
-  // Everything else: network first with cache fallback
-  e.respondWith(
-    fetch(request)
-      .then(res => {
-        if (res.ok) caches.open(CACHE).then(c => c.put(request, res.clone()))
-        return res
-      })
-      .catch(() => caches.match(request))
-  )
+  if (request.method !== 'GET' || !url.href.startsWith(self.registration.scope) ||
+      url.pathname.includes('/api/') || url.pathname.endsWith('/movie-import.json')) return
+  const hashed = /\/assets\/[^/]+-[\w-]{8,}\.(js|css)$/.test(url.pathname)
+  const navigation = request.mode === 'navigate'
+  event.respondWith((async () => {
+    const cache = await caches.open(cacheName).catch(() => null)
+    if (hashed) {
+      const hit = await cache?.match(request)
+      if (hit) return hit
+    }
+    try {
+      const response = await fetch(request, navigation ? {cache:'no-store'} : {})
+      if (response.ok && cache) await cache.put(request,response.clone()).catch(() => {})
+      return response
+    } catch {
+      return (await cache?.match(request,{ignoreSearch:navigation})) || Response.error()
+    }
+  })())
 })
