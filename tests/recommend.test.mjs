@@ -98,6 +98,7 @@ test('TV catalog rotates its first twelve when the result cache expires, without
       return Response.json({results:items})
     })
     const url='https://tv.test/catalog/series/tvf_recs_series.json'
+    cache.set(url, Response.json({metas:[{id:'old'}]}, {headers:{'Cache-Control':'public, max-age=43200'}}))
     const fetchRow=async()=>{
       const res=await tv.fetch(new Request(url),{DB},{waitUntil(){}})
       assert.equal(res.status,200)
