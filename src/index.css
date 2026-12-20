@@ -346,6 +346,35 @@ html[data-tv] .poster-grid.grid-cols-2 {grid-template-columns:repeat(4,minmax(0,
   .pick-body .spotlight-action {font-size:.77rem;gap:4px;}
 }
 
+.pick-filters-toggle {position:relative;}
+.pick-filters-toggle[aria-expanded=true] {background:rgba(var(--accent-rgb),.14);}
+.pick-filters-toggle b {position:absolute;right:0;top:0;display:grid;place-items:center;min-width:16px;height:16px;font-size:10px;border-radius:20px;background:var(--color-accent);color:#101411;}
+.pick-filters {padding:18px;margin:0 0 16px;border:1px solid #ffffff16;border-radius:20px;background:linear-gradient(145deg,rgba(var(--accent-rgb),.075),transparent 60%),#171a1a;display:grid;gap:16px;}
+.pick-filters legend {font-size:.77rem;letter-spacing:.02em;color:#c5ccc7;margin-bottom:7px;font-weight:600;}
+.pick-filters fieldset div,.pick-filter-actions {display:flex;flex-wrap:wrap;gap:7px;}
+.pick-filters button {display:flex;align-items:center;gap:5px;font-weight:580;font-size:.81rem;padding:0 12px;min-height:38px;border:1px solid #ffffff16;background:#ffffff06;color:#d9ddda;border-radius:12px;}
+.pick-filters button[aria-pressed=true] {border-color:rgba(var(--accent-rgb),.46);background:rgba(var(--accent-rgb),.11);color:var(--accent-soft);}
+.pick-filter-actions {border-top:1px solid #ffffff12;padding-top:14px;}
+.pick-filter-actions button:first-child {margin-right:auto;border-color:transparent;background:none;padding:0;}
+.pick-filter-actions button:last-child {color:#101411;background:var(--color-accent);padding:0 18px;font-weight:700;}
+html[data-tv] .watch-progress>span:only-child>span {background:var(--color-accent);}
+@media(min-width:681px) {
+  .pick-filters {grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;}
+  .pick-filters fieldset:first-child,.pick-filter-actions {grid-column:1/-1;}
+  .pick-filters-toggle {padding:0 10px;}
+  .pick-filters-toggle b {position:static;}
+}
+@media(max-width:390px) {
+  .picks-header {gap:2px;}
+  .picks-header h2 {font-size:1rem;}
+  .pick-type button {padding-inline:7px;}
+  .pick-filters {padding:12px;}
+}
+@media(max-width:360px) {
+  .compact .picks-header h2 svg {display:none;}
+  .compact .mix {min-width:32px;}
+}
+
 .theme-picker {padding:15px;border-radius:20px;border:1px solid #ffffff14;background:radial-gradient(ellipse at top left,rgba(var(--accent-rgb),.14),transparent 80%),#191b1a;}
 .theme-preview {display:flex;align-items:center;gap:12px;margin:0 3px 12px;}
 .theme-preview small {display:block;color:#bbc1bc;font-size:.73rem;}
