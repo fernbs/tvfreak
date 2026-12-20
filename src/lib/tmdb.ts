@@ -34,7 +34,7 @@ export async function getSeasonEpisodes(
 ): Promise<import('../types').TmdbEpisode[]> {
   const url = `${BASE_URL}/tv/${tmdbId}/season/${seasonNumber}?language=en-US`
   const res = await fetch(url, { headers: headers() })
-  if (!res.ok) return []
+  if (!res.ok) throw new Error('Episode data unavailable')
   const data = await res.json()
   return data.episodes ?? []
 }
@@ -101,22 +101,6 @@ export async function getTrending(page = 1): Promise<{ results: import('../types
   return { results: data.results ?? [], totalPages: data.total_pages ?? 1 }
 }
 
-export async function getTvRecommendations(tmdbId: number, page = 1): Promise<import('../types').TmdbSearchResult[]> {
-  const url = `${BASE_URL}/tv/${tmdbId}/recommendations?language=en-US&page=${page}`
-  const res = await fetch(url, { headers: headers() })
-  if (!res.ok) return []
-  const data = await res.json()
-  return data.results ?? []
-}
-
-export async function getTvSimilar(tmdbId: number, page = 1): Promise<import('../types').TmdbSearchResult[]> {
-  const url = `${BASE_URL}/tv/${tmdbId}/similar?language=en-US&page=${page}`
-  const res = await fetch(url, { headers: headers() })
-  if (!res.ok) return []
-  const data = await res.json()
-  return data.results ?? []
-}
-
 export async function getExternalIds(tmdbId: number): Promise<{ imdb_id: string | null }> {
   const url = `${BASE_URL}/tv/${tmdbId}/external_ids`
   const res = await fetch(url, { headers: headers() })
@@ -173,10 +157,12 @@ function mapMovieResult(r: Record<string, unknown>): import('../types').TmdbSear
   return {
     id: r.id as number,
     name: r.title as string,
+    genre_ids: r.genre_ids as number[] | undefined,
     poster_path: (r.poster_path as string | null) ?? null,
     overview: (r.overview as string) ?? '',
     first_air_date: (r.release_date as string) ?? '',
     vote_average: r.vote_average as number | undefined,
+    vote_count: r.vote_count as number | undefined,
     popularity: r.popularity as number | undefined,
   }
 }
@@ -208,7 +194,7 @@ export async function discoverMovies(
   region?: string,
   minRating?: number,
 ): Promise<{ results: import('../types').TmdbSearchResult[]; totalPages: number }> {
-  const params = new URLSearchParams({ sort_by: sortBy, language: 'en-US', page: String(page) })
+  const params = new URLSearchParams({ sort_by: sortBy.replace('first_air_date', 'primary_release_date'), language: 'en-US', page: String(page) })
   if (sortBy === 'vote_average.desc') params.set('vote_count.gte', '200')
   if (minRating != null) params.set('vote_average.gte', String(minRating))
   if (includedIds.length > 0) params.set('with_genres', includedIds.join(','))
@@ -243,13 +229,6 @@ export async function getMovieDetails(tmdbId: number): Promise<import('../types'
   const res = await fetch(`${BASE_URL}/movie/${tmdbId}?language=en-US&append_to_response=credits`, { headers: headers() })
   if (!res.ok) return null
   return res.json()
-}
-
-export async function getMovieRecommendations(tmdbId: number, page = 1): Promise<import('../types').TmdbSearchResult[]> {
-  const res = await fetch(`${BASE_URL}/movie/${tmdbId}/recommendations?language=en-US&page=${page}`, { headers: headers() })
-  if (!res.ok) return []
-  const data = await res.json()
-  return (data.results ?? []).map(mapMovieResult)
 }
 
 export async function getMovieWatchProviders(
@@ -298,4 +277,23 @@ export async function getTrailerKey(tmdbId: number, type: 'tv' | 'movie'): Promi
     videos.find(v => v.site === 'YouTube' && v.type === 'Trailer') ??
     videos.find(v => v.site === 'YouTube' && v.type === 'Teaser')
   return trailer?.key ?? null
+}
+
+export async function fetchPicks(source: import('./recommend').Source, signal: AbortSignal): Promise<import('./recommend').Pool> {
+  const url = new URL(BASE_URL + source.path)
+  url.searchParams.set('language','en-US')
+  const controller = new AbortController()
+  const cancel = () => controller.abort()
+  const timeout = setTimeout(cancel,9000)
+  signal.addEventListener('abort',cancel,{once:true})
+  try {
+    if(signal.aborted) cancel()
+    const response = await fetch(url, {headers:headers(), signal:controller.signal})
+    if (!response.ok) throw new Error('Recommendations unavailable')
+    const {results} = await response.json()
+    return {items:results ?? [],seed:source.seed}
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort',cancel)
+  }
 }

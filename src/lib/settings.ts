@@ -24,6 +24,8 @@ export interface AccentColor {
 }
 
 export const ACCENT_COLORS: AccentColor[] = [
+  { name: 'Slime Green', hex: '#A6FF38', rgb: '166, 255, 56', hover: '#C6FF72' },
+  { name: 'Lavender', hex: '#B4A9FF', rgb: '180, 169, 255', hover: '#C9C1FF' },
   { name: 'Blue',     hex: '#0A84FF', rgb: '10, 132, 255',  hover: '#0071E3' },
   { name: 'Indigo',   hex: '#5E5CE6', rgb: '94, 92, 230',   hover: '#4644C9' },
   { name: 'Hot Pink', hex: '#FF0099', rgb: '255, 0, 153',   hover: '#CC0078' },
@@ -35,18 +37,28 @@ export const ACCENT_COLORS: AccentColor[] = [
 ]
 
 export function getAccentColor(): AccentColor {
-  const saved = localStorage.getItem('tvfreak-accent')
+  // Older builds also wrote their default on startup.
+  const legacy = localStorage.getItem('tvfreak-accent')
+  const saved = localStorage.getItem('tvfreak-accent-v2') ??
+    (legacy === '#0A84FF' || legacy === '#B4A9FF' ? null : legacy)
   return ACCENT_COLORS.find(c => c.hex === saved) ?? ACCENT_COLORS[0]
 }
 
-export function applyAccentColor(color: AccentColor): void {
+export function applyAccentColor(color: AccentColor, persist = true): void {
   const r = document.documentElement
-  r.style.setProperty('--color-accent', color.hex)
+  const slime = color === ACCENT_COLORS[0]
+  const mix = (white: number) => 'rgb(' + color.rgb.split(',').map(channel =>
+    Math.round(Number(channel) * (1 - white) + 255 * white)).join(',') + ')'
+  // Lighten darker presets enough for small labels and dark text on filled buttons.
+  const lift = ['Indigo', 'Blue', 'Hot Pink', 'Red', 'Gold', 'Orange'].includes(color.name)
+  r.style.setProperty('--color-accent', lift ? mix(.34) : color.hex)
+  r.style.setProperty('--accent-soft', mix(.56))
+  r.style.setProperty('--accent-end', slime ? '#52E889' : mix(.38))
   r.style.setProperty('--color-accent-fill', color.hex)
-  r.style.setProperty('--color-accent-hover', color.hover)
+  r.style.setProperty('--color-accent-hover', slime ? color.hover : mix(.48))
   r.style.setProperty('--color-accent-subtle', `rgba(${color.rgb}, 0.15)`)
   r.style.setProperty('--accent-rgb', color.rgb)
-  localStorage.setItem('tvfreak-accent', color.hex)
+  if (persist) localStorage.setItem('tvfreak-accent-v2', color.hex)
 }
 
 export const COUNTRIES: { code: string; name: string }[] = [
