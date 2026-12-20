@@ -1,3 +1,4 @@
+import { playedPercent } from '../lib/progress'
 import { RatingBadges } from './RatingBadges'
 import type { Series } from '../types'
 import { queueConfig } from '../types'
@@ -70,7 +71,7 @@ export function SeriesGrid({ series, loading, onSelect, viewMode = 'small' }: Pr
                   >
                     {config.label}
                   </span>
-                  {!!s.progress && <span className="text-xs">{Math.round(s.progress)}%</span>}
+                  {!!s.progress && <span className="text-xs">{playedPercent(s.progress)}</span>}
                   {hasUpcoming && s.nextEpisodeDate && (
                     <span className="text-[10px] text-[#48484A] truncate">
                       {formatAirDate(s.nextEpisodeDate)}

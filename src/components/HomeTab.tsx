@@ -1,3 +1,4 @@
+import { playedPercent } from '../lib/progress'
 import { LibraryRatings } from './RatingBadges'
 import { ForYou } from './Recommendations'
 import { toast } from 'sonner'
@@ -119,8 +120,8 @@ export function HomeTab({ onExplore, onSearch, series, loading, onSelect, allMov
   const hasListSections = watchlist && lists.some(l => savedItems.some(it => it.listId === l.id))
   const watchingMovies = allMovies.filter(m => queue(m) === view)
     .filter(m => !watchlist || !m.tmdbId || !inAList.has(m.tmdbId)).sort(byRecent)
-  const featured = viewMode === 'list' || watchlist ? null : watchingNow[0]
-  const others = watchingNow.filter(s => s !== featured)
+  const carousel = view === 'watching' ? [...watchingNow, ...watchingMovies].sort(byRecent) : []
+  const featured = carousel.length > 0
   const hasSaved = series.some(s => queue(s) === 'watchlist') || allMovies.some(m => queue(m) === 'watchlist') || savedItems.length > 0
 
   const year = calMonth.getFullYear()
@@ -178,11 +179,11 @@ export function HomeTab({ onExplore, onSearch, series, loading, onSelect, allMov
           ) : (
             <div>
               {watchlist && <p className="text-sm text-[#8E8E93] mb-4">Saved for later. Started titles move to Watching now.</p>}
-              {featured && <Spotlight key={featured.id} item={featured} onSelect={onSelect} />}
+              {featured && <Spotlight items={carousel} onSelect={onSelect} onMovieSelect={onMovieSelect} />}
               {featured && <ForYou compact onExplore={onExplore}/>}
-              {others.length > 0 && <>
-                <h2 className="shelf-heading">Series <span>{others.length}</span></h2>
-                <SeriesGrid series={others} loading={false} onSelect={onSelect} viewMode={viewMode} />
+              {watchingNow.length > 0 && <>
+                <h2 className="shelf-heading">Series <span>{watchingNow.length}</span></h2>
+                <SeriesGrid series={watchingNow} loading={false} onSelect={onSelect} viewMode={viewMode} />
               </>}
               {watchingMovies.length > 0 && (
                 <div className={watchingNow.length > 0 ? 'mt-5' : ''}>
@@ -209,7 +210,7 @@ export function HomeTab({ onExplore, onSearch, series, loading, onSelect, allMov
                           </div>
                           <div className="shrink-0">
                             <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-[rgba(var(--accent-rgb),0.12)] text-[var(--color-accent)] leading-tight">
-                              {m.progress ? Math.round(m.progress) + '% watched' : formatAirDate(m.releaseDate)}
+                              {m.progress ? playedPercent(m.progress) + ' watched' : formatAirDate(m.releaseDate)}
                             </span>
                           </div>
                         </button>

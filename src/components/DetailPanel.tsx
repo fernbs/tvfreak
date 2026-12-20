@@ -1,5 +1,5 @@
 import { Related, asSeries } from './Recommendations'
-import { progressUpdate } from '../lib/progress'
+import { playedPercent, progressUpdate } from '../lib/progress'
 import { localDate } from '../lib/utils'
 import { useState, useEffect } from 'react'
 import { motion, AnimatePresence, useDragControls } from 'framer-motion'
@@ -367,7 +367,7 @@ export function DetailPanel({ series, onClose, onUpdated, onSelect }: Props) {
                       >
                         {queueConfig(series).label}
                         {series.progress && series.resumeSeason && series.resumeEpisode
-                          ? ` · S${series.resumeSeason} E${series.resumeEpisode} · ${Math.round(series.progress)}%` : null}
+                          ? ` · S${series.resumeSeason} E${series.resumeEpisode} · ${playedPercent(series.progress)}` : null}
                       </div>
                       {nextEpDate && (
                         <div className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs bg-[rgba(var(--accent-rgb),0.1)] text-[var(--color-accent)] border border-[rgba(var(--accent-rgb),0.15)]">
