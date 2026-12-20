@@ -1,5 +1,6 @@
-// src/index.ts
+// worker/src/index.ts
 var ALLOWED_SERIES_FIELDS = /* @__PURE__ */ new Set([
+  "genreIds",
   "tmdbId",
   "title",
   "status",
@@ -13,20 +14,66 @@ var ALLOWED_SERIES_FIELDS = /* @__PURE__ */ new Set([
   "updatedAt",
   "nextEpisodeDate",
   "nextEpisodeName",
-  "imdbRating"
+  "imdbRating",
+  "futureDates",
+  "rtRating"
 ]);
-var STATUS_PRIORITY = {
-  watching: 3,
-  completed: 2,
-  dropped: 1,
-  plantowatch: 0
-};
+var ALLOWED_MOVIE_FIELDS = /* @__PURE__ */ new Set([
+  "genreIds",
+  "tmdbId",
+  "title",
+  "status",
+  "posterPath",
+  "overview",
+  "releaseDate",
+  "runtime",
+  "notes",
+  "addedAt",
+  "updatedAt",
+  "imdbRating",
+  "rtRating"
+]);
+var prepared = /* @__PURE__ */ new WeakMap();
+function ensureSchema(db) {
+  let pending = prepared.get(db);
+  if (!pending) {
+    pending = (async () => {
+      for (const [table, columns] of [
+        ["series", ["nextEpisodeDate", "nextEpisodeName", "imdbRating", "futureDates", "rtRating"]],
+        ["movies", ["imdbRating", "rtRating"]]
+      ]) {
+        const { results } = await db.prepare(`PRAGMA table_info(${table})`).all();
+        for (const column of columns) {
+          if (results.some((r) => r.name === column)) continue;
+          try {
+            await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} TEXT`).run();
+          } catch (error) {
+            if (!String(error).includes("duplicate column")) throw error;
+          }
+        }
+      }
+    })().catch((error) => {
+      prepared.delete(db);
+      throw error;
+    });
+    prepared.set(db, pending);
+  }
+  return pending;
+}
+function validTitle(body, movie) {
+  return typeof body.title === "string" && body.title.trim() && (body.tmdbId == null || Number.isSafeInteger(body.tmdbId) && Number(body.tmdbId) > 0) && (body.status == null || ["completed", "plantowatch", "dropped", ...movie ? [] : ["watching"]].includes(String(body.status)));
+}
+function validEpisode(ep) {
+  return ep && Number.isSafeInteger(ep.seasonNumber) && ep.seasonNumber > 0 && Number.isSafeInteger(ep.episodeNumber) && ep.episodeNumber > 0;
+}
 function corsHeaders(origin) {
-  const allowed = origin === "https://fernbs.github.io" || origin.startsWith("http://localhost") ? origin : "https://fernbs.github.io";
+  const allowed = origin === "https://fernbs.github.io" || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ? origin : "https://fernbs.github.io";
   return {
+    "Vary": "Origin",
+    "Cache-Control": "no-store",
     "Access-Control-Allow-Origin": allowed,
     "Access-Control-Allow-Methods": "GET, POST, PATCH, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type"
+    "Access-Control-Allow-Headers": "Content-Type, Authorization"
   };
 }
 function json(data, status = 200, cors) {
@@ -46,9 +93,34 @@ var index_default = {
       return new Response(null, { headers: cors });
     }
     try {
+      if (origin && origin !== cors["Access-Control-Allow-Origin"]) return json({ error: "Origin not allowed" }, 403, cors);
+      if (env.LIBRARY_TOKEN && request.headers.get("Authorization") !== "Bearer " + env.LIBRARY_TOKEN) {
+        return json({ error: "Library access required" }, 401, cors);
+      }
+      await ensureSchema(env.DB);
+      if (path === "/api/taste" && method === "GET") {
+        const { results } = await env.DB.prepare("SELECT * FROM tv_taste ORDER BY updatedAt DESC").all();
+        return json(results.map((row) => ({ ...row, genreIds: JSON.parse(String(row.genreIds)) })), 200, cors);
+      }
+      if (path === "/api/taste" && method === "POST") {
+        const body = await request.json();
+        const { kind, tmdbId, signal, title, genreIds } = body;
+        if (kind !== "tv" && kind !== "movie" || !Number.isSafeInteger(tmdbId) || Number(tmdbId) < 1)
+          return json({ error: "Invalid title" }, 400, cors);
+        if (signal === "clear") {
+          await env.DB.prepare("DELETE FROM tv_taste WHERE kind=? AND tmdbId=?").bind(kind, tmdbId).run();
+        } else {
+          if (signal !== "more" && signal !== "less" && signal !== "seen" || typeof title !== "string" || !title.trim() || title.length > 500 || !Array.isArray(genreIds) || genreIds.length > 50 || !genreIds.every(Number.isSafeInteger))
+            return json({ error: "Invalid preference" }, 400, cors);
+          await env.DB.prepare(`INSERT INTO tv_taste(kind,tmdbId,signal,title,genreIds,updatedAt) VALUES (?,?,?,?,?,?)
+            ON CONFLICT(kind,tmdbId) DO UPDATE SET signal=excluded.signal, title=excluded.title,
+            genreIds=excluded.genreIds, updatedAt=excluded.updatedAt`).bind(kind, tmdbId, signal, title, JSON.stringify(genreIds), (/* @__PURE__ */ new Date()).toISOString()).run();
+        }
+        return json({ ok: true }, 200, cors);
+      }
       if (path === "/api/series" && method === "GET") {
         const { results } = await env.DB.prepare(
-          "SELECT * FROM series ORDER BY title ASC"
+          "SELECT * FROM tv_series_queue ORDER BY title ASC"
         ).all();
         return json(results, 200, cors);
       }
@@ -69,7 +141,8 @@ var index_default = {
         }
         const byTitle = /* @__PURE__ */ new Map();
         for (const s of results) {
-          const key = s.title.toLowerCase().replace(/[^a-z0-9]/g, "");
+          const key = s.title.normalize("NFC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+          if (!key) continue;
           if (!byTitle.has(key)) byTitle.set(key, []);
           byTitle.get(key).push(s);
         }
@@ -84,7 +157,7 @@ var index_default = {
           }
         }
         for (const [, items] of byTitle) {
-          if (items.length < 2) continue;
+          if (items.length < 2 || new Set(items.map((i) => i.tmdbId).filter(Boolean)).size > 1) continue;
           const key = items.map((i) => i.id).sort().join(",");
           if (!seenKeys.has(key)) {
             seenKeys.add(key);
@@ -95,58 +168,28 @@ var index_default = {
       }
       if (path === "/api/series/resolve-duplicate" && method === "POST") {
         const body = await request.json();
-        await env.DB.prepare(
-          `INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
-           SELECT ?, seasonNumber, episodeNumber, watchedAt FROM watchedEpisodes WHERE seriesId = ?`
-        ).bind(body.keepId, body.removeId).run();
-        await env.DB.prepare("DELETE FROM watchedEpisodes WHERE seriesId = ?").bind(body.removeId).run();
-        await env.DB.prepare("DELETE FROM series WHERE id = ?").bind(body.removeId).run();
+        const { keepId, removeId } = body;
+        if (!Number.isSafeInteger(keepId) || !Number.isSafeInteger(removeId) || keepId === removeId)
+          return json({ error: "Choose two different titles" }, 400, cors);
+        const exists = "EXISTS (SELECT 1 FROM series WHERE id = ?)";
+        const results = await env.DB.batch([
+          env.DB.prepare(`INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
+            SELECT ?, seasonNumber, episodeNumber, watchedAt FROM watchedEpisodes WHERE seriesId = ? AND ${exists} AND ${exists}`).bind(keepId, removeId, keepId, removeId),
+          env.DB.prepare(`UPDATE series SET notes = trim(notes || char(10) || (SELECT notes FROM series WHERE id = ?))
+            WHERE id = ? AND (SELECT notes FROM series WHERE id = ?) NOT IN ('',notes)`).bind(removeId, keepId, removeId),
+          env.DB.prepare(`DELETE FROM watchedEpisodes WHERE seriesId = ? AND ${exists} AND ${exists}`).bind(removeId, keepId, removeId),
+          env.DB.prepare(`DELETE FROM series WHERE id = ? AND ${exists}`).bind(removeId, keepId)
+        ]);
+        if (!results[3].meta.changes) return json({ error: "Title missing" }, 404, cors);
         return json({ ok: true }, 200, cors);
-      }
-      if (path === "/api/series/deduplicate" && method === "POST") {
-        const { results } = await env.DB.prepare(
-          "SELECT * FROM series ORDER BY id ASC"
-        ).all();
-        const seen = /* @__PURE__ */ new Map();
-        const toDelete = [];
-        for (const s of results) {
-          const key = s.title.toLowerCase().trim();
-          const id = s.id;
-          const current = { id, status: s.status, posterPath: s.posterPath, tmdbId: s.tmdbId };
-          const existing = seen.get(key);
-          if (!existing) {
-            seen.set(key, current);
-          } else {
-            const existingPriority = STATUS_PRIORITY[existing.status] ?? 0;
-            const currentPriority = STATUS_PRIORITY[current.status] ?? 0;
-            let keepExisting;
-            if (existingPriority !== currentPriority) {
-              keepExisting = existingPriority > currentPriority;
-            } else {
-              const existingScore = (existing.posterPath ? 1 : 0) + (existing.tmdbId ? 1 : 0);
-              const currentScore = (current.posterPath ? 1 : 0) + (current.tmdbId ? 1 : 0);
-              keepExisting = existingScore >= currentScore;
-            }
-            if (keepExisting) {
-              toDelete.push(id);
-            } else {
-              toDelete.push(existing.id);
-              seen.set(key, current);
-            }
-          }
-        }
-        for (const id of toDelete) {
-          await env.DB.prepare("DELETE FROM watchedEpisodes WHERE seriesId = ?").bind(id).run();
-          await env.DB.prepare("DELETE FROM series WHERE id = ?").bind(id).run();
-        }
-        return json({ deleted: toDelete.length }, 200, cors);
       }
       if (path === "/api/series" && method === "POST") {
         const body = await request.json();
+        if (!validTitle(body, false)) return json({ error: "Invalid title or status" }, 400, cors);
         const result = await env.DB.prepare(
           `INSERT INTO series
-             (tmdbId, title, status, posterPath, overview, firstAirDate, lastAirDate, numberOfSeasons, notes, addedAt, updatedAt)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (tmdbId, title, status, posterPath, overview, firstAirDate, lastAirDate, numberOfSeasons, notes, addedAt, updatedAt, nextEpisodeDate, nextEpisodeName, imdbRating, futureDates, rtRating, genreIds)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM series WHERE tmdbId = ?)`
         ).bind(
           body.tmdbId ?? null,
           body.title,
@@ -158,15 +201,23 @@ var index_default = {
           body.numberOfSeasons ?? null,
           body.notes ?? "",
           body.addedAt,
-          body.updatedAt
+          body.updatedAt,
+          body.nextEpisodeDate ?? null,
+          body.nextEpisodeName ?? null,
+          body.imdbRating ?? null,
+          body.futureDates ?? null,
+          body.rtRating ?? null,
+          body.genreIds ?? null,
+          body.tmdbId ?? null
         ).run();
+        if (!result.meta.changes) return json({ error: "Already in library" }, 409, cors);
         return json({ id: result.meta.last_row_id }, 201, cors);
       }
       const idMatch = path.match(/^\/api\/series\/(\d+)$/);
       if (idMatch) {
         const id = parseInt(idMatch[1]);
         if (method === "GET") {
-          const row = await env.DB.prepare("SELECT * FROM series WHERE id = ?").bind(id).first();
+          const row = await env.DB.prepare("SELECT * FROM tv_series_queue WHERE id = ?").bind(id).first();
           if (!row) return json({ error: "Not found" }, 404, cors);
           return json(row, 200, cors);
         }
@@ -179,13 +230,18 @@ var index_default = {
             return json({ error: "No valid fields" }, 400, cors);
           }
           const fields = Object.keys(filtered).map((k) => `${k} = ?`).join(", ");
-          const values = Object.values(filtered);
-          await env.DB.prepare(`UPDATE series SET ${fields} WHERE id = ?`).bind(...values, id).run();
-          return json({ ok: true }, 200, cors);
+          if (!validTitle({ title: "unchanged", ...filtered }, false)) return json({ error: "Invalid title or status" }, 400, cors);
+          const guard = body.expectedUpdatedAt;
+          const result = await env.DB.prepare(`UPDATE series SET ${fields} WHERE id = ? AND (? IS NULL OR updatedAt = ?)`).bind(...Object.values(filtered), id, guard ?? null, guard ?? null).run();
+          if (!result.meta.changes) return json({ error: "Changed or missing" }, guard ? 409 : 404, cors);
+          const series = await env.DB.prepare("SELECT * FROM tv_series_queue WHERE id=?").bind(id).first();
+          return json({ ok: true, series }, 200, cors);
         }
         if (method === "DELETE") {
-          await env.DB.prepare("DELETE FROM watchedEpisodes WHERE seriesId = ?").bind(id).run();
-          await env.DB.prepare("DELETE FROM series WHERE id = ?").bind(id).run();
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM watchedEpisodes WHERE seriesId = ?").bind(id),
+            env.DB.prepare("DELETE FROM series WHERE id = ?").bind(id)
+          ]);
           return json({ ok: true }, 200, cors);
         }
       }
@@ -201,14 +257,14 @@ var index_default = {
       if (bulkMatch && method === "POST") {
         const id = parseInt(bulkMatch[1]);
         const body = await request.json();
-        const now = (/* @__PURE__ */ new Date()).toISOString();
-        const stmts = body.episodes.map(
-          (ep) => env.DB.prepare(
-            "INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) VALUES (?, ?, ?, ?)"
-          ).bind(id, ep.seasonNumber, ep.episodeNumber, now)
-        );
-        if (stmts.length > 0) await env.DB.batch(stmts);
-        return json({ ok: true, count: stmts.length }, 200, cors);
+        if (!Array.isArray(body.episodes) || !body.episodes.every(validEpisode))
+          return json({ error: "Invalid episode" }, 400, cors);
+        const result = await env.DB.prepare(`INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt)
+          SELECT s.id, json_extract(e.value,'$.seasonNumber'), json_extract(e.value,'$.episodeNumber'), ?
+          FROM series s, json_each(?) e WHERE s.id = ?`).bind((/* @__PURE__ */ new Date()).toISOString(), JSON.stringify(body.episodes), id).run();
+        if (!result.meta.changes && !await env.DB.prepare("SELECT id FROM series WHERE id=?").bind(id).first())
+          return json({ error: "Missing series" }, 404, cors);
+        return json({ ok: true, count: result.meta.changes }, 200, cors);
       }
       const seasonMatch = path.match(/^\/api\/series\/(\d+)\/watched\/season\/(\d+)$/);
       if (seasonMatch && method === "DELETE") {
@@ -223,6 +279,11 @@ var index_default = {
       if (toggleMatch && method === "POST") {
         const id = parseInt(toggleMatch[1]);
         const body = await request.json();
+        if (!validEpisode(body)) return json({ error: "Invalid episode" }, 400, cors);
+        if ("watched" in body && body.watched === false) {
+          await env.DB.prepare("DELETE FROM watchedEpisodes WHERE seriesId=? AND seasonNumber=? AND episodeNumber=?").bind(id, body.seasonNumber, body.episodeNumber).run();
+          return json({ watched: false }, 200, cors);
+        }
         const existing = await env.DB.prepare(
           "SELECT id FROM watchedEpisodes WHERE seriesId = ? AND seasonNumber = ? AND episodeNumber = ?"
         ).bind(id, body.seasonNumber, body.episodeNumber).first();
@@ -231,9 +292,21 @@ var index_default = {
           return json({ watched: false }, 200, cors);
         }
         await env.DB.prepare(
-          "INSERT INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) VALUES (?, ?, ?, ?)"
-        ).bind(id, body.seasonNumber, body.episodeNumber, (/* @__PURE__ */ new Date()).toISOString()).run();
+          "INSERT OR IGNORE INTO watchedEpisodes (seriesId, seasonNumber, episodeNumber, watchedAt) SELECT id, ?, ?, ? FROM series WHERE id=?"
+        ).bind(body.seasonNumber, body.episodeNumber, (/* @__PURE__ */ new Date()).toISOString(), id).run();
         return json({ watched: true }, 200, cors);
+      }
+      if (path === "/api/migrations" && method === "GET") {
+        const { results } = await env.DB.prepare("SELECT key FROM migrations").all();
+        return json(results.map((r) => r.key), 200, cors);
+      }
+      if (path === "/api/migrations" && method === "POST") {
+        const body = await request.json();
+        if (!body.key) return json({ error: "Missing key" }, 400, cors);
+        await env.DB.prepare(
+          "INSERT OR IGNORE INTO migrations (key, ran_at) VALUES (?, datetime('now'))"
+        ).bind(body.key).run();
+        return json({ ok: true }, 200, cors);
       }
       if (path === "/api/stats" && method === "GET") {
         const [totalResult, activityResult, topResult] = await Promise.all([
@@ -260,9 +333,171 @@ var index_default = {
           topSeries: topResult.results
         }, 200, cors);
       }
+      if (path === "/api/movies" && method === "GET") {
+        const { results } = await env.DB.prepare("SELECT * FROM tv_movie_queue ORDER BY title ASC").all();
+        return json(results, 200, cors);
+      }
+      if (path === "/api/movies" && method === "POST") {
+        const body = await request.json();
+        if (!validTitle(body, true)) return json({ error: "Invalid title or status" }, 400, cors);
+        const result = await env.DB.prepare(
+          `INSERT INTO movies (tmdbId, title, status, posterPath, overview, releaseDate, runtime, notes, imdbRating, rtRating, addedAt, updatedAt, genreIds)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM movies WHERE tmdbId = ?)`
+        ).bind(
+          body.tmdbId ?? null,
+          body.title,
+          body.status ?? "plantowatch",
+          body.posterPath ?? null,
+          body.overview ?? null,
+          body.releaseDate ?? null,
+          body.runtime ?? null,
+          body.notes ?? "",
+          body.imdbRating ?? null,
+          body.rtRating ?? null,
+          body.addedAt,
+          body.updatedAt,
+          body.genreIds ?? null,
+          body.tmdbId ?? null
+        ).run();
+        if (!result.meta.changes) return json({ error: "Already in library" }, 409, cors);
+        return json({ id: result.meta.last_row_id }, 201, cors);
+      }
+      if (path === "/api/movies/batch" && method === "POST") {
+        const body = await request.json();
+        if (!Array.isArray(body.movies) || body.movies.length === 0) {
+          return json({ inserted: 0 }, 200, cors);
+        }
+        const toInsert = body.movies;
+        if (!toInsert.every((m) => validTitle(m, true))) return json({ error: "Invalid movie" }, 400, cors);
+        const stmts = toInsert.map(
+          (m) => env.DB.prepare(
+            `INSERT INTO movies (tmdbId, title, status, posterPath, overview, releaseDate, runtime, notes, imdbRating, rtRating, addedAt, updatedAt)
+             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM movies WHERE tmdbId=?)`
+          ).bind(
+            m.tmdbId ?? null,
+            m.title,
+            m.status ?? "completed",
+            m.posterPath ?? null,
+            m.overview ?? null,
+            m.releaseDate ?? null,
+            m.runtime ?? null,
+            m.notes ?? "",
+            m.imdbRating ?? null,
+            m.rtRating ?? null,
+            m.addedAt,
+            m.updatedAt,
+            m.tmdbId ?? null
+          )
+        );
+        const results = await env.DB.batch(stmts);
+        return json({ inserted: results.reduce((sum, r) => sum + r.meta.changes, 0) }, 201, cors);
+      }
+      const movieIdMatch = path.match(/^\/api\/movies\/(\d+)$/);
+      if (movieIdMatch) {
+        const id = parseInt(movieIdMatch[1]);
+        if (method === "GET") {
+          const row = await env.DB.prepare("SELECT * FROM tv_movie_queue WHERE id = ?").bind(id).first();
+          if (!row) return json({ error: "Not found" }, 404, cors);
+          return json(row, 200, cors);
+        }
+        if (method === "PATCH") {
+          const body = await request.json();
+          const filtered = Object.fromEntries(Object.entries(body).filter(([k]) => ALLOWED_MOVIE_FIELDS.has(k)));
+          if (Object.keys(filtered).length === 0) return json({ error: "No valid fields" }, 400, cors);
+          const fields = Object.keys(filtered).map((k) => `${k} = ?`).join(", ");
+          if (!validTitle({ title: "unchanged", ...filtered }, true)) return json({ error: "Invalid title or status" }, 400, cors);
+          const guard = body.expectedUpdatedAt;
+          const result = await env.DB.prepare(`UPDATE movies SET ${fields} WHERE id = ? AND (? IS NULL OR updatedAt = ?)`).bind(...Object.values(filtered), id, guard ?? null, guard ?? null).run();
+          if (!result.meta.changes) return json({ error: "Changed or missing" }, guard ? 409 : 404, cors);
+          return json({ ok: true }, 200, cors);
+        }
+        if (method === "DELETE") {
+          await env.DB.prepare("DELETE FROM movies WHERE id = ?").bind(id).run();
+          return json({ ok: true }, 200, cors);
+        }
+      }
+      if (path === "/api/lists" && method === "GET") {
+        const tmdbId = parseInt(url.searchParams.get("tmdbId") ?? "0") || 0;
+        const { results } = await env.DB.prepare(
+          `SELECT l.id, l.name, l.updatedAt,
+                  (SELECT COUNT(*) FROM tv_list_items i WHERE i.listId = l.id) AS itemCount,
+                  EXISTS (SELECT 1 FROM tv_list_items i WHERE i.listId = l.id AND i.tmdbId = ?) AS has
+           FROM tv_lists l ORDER BY l.rank ASC, l.id ASC`
+        ).bind(tmdbId).all();
+        return json(results, 200, cors);
+      }
+      if (path === "/api/lists" && method === "POST") {
+        const body = await request.json();
+        const name = String(body.name ?? "").trim();
+        if (!name) return json({ error: "Name required" }, 400, cors);
+        const at = (/* @__PURE__ */ new Date()).toISOString();
+        const row = await env.DB.prepare(
+          `INSERT INTO tv_lists (name, description, privacy, rank, createdAt, updatedAt)
+           VALUES (?, NULL, 'private', (SELECT COALESCE(MAX(rank), 0) + 1 FROM tv_lists), ?, ?)
+           RETURNING id, name, updatedAt`
+        ).bind(name, at, at).first();
+        return json({ ...row, itemCount: 0 }, 201, cors);
+      }
+      if (path === "/api/lists/items" && method === "GET") {
+        const { results } = await env.DB.prepare(
+          "SELECT listId, tmdbId, imdbId, title, year, posterPath, overview FROM tv_list_items ORDER BY listId, rank ASC, listedAt ASC"
+        ).all();
+        return json(results, 200, cors);
+      }
+      const listIdMatch = path.match(/^\/api\/lists\/(\d+)$/);
+      if (listIdMatch) {
+        const id = parseInt(listIdMatch[1]);
+        if (method === "PATCH") {
+          const body = await request.json();
+          const name = String(body.name ?? "").trim();
+          if (!name) return json({ error: "Name required" }, 400, cors);
+          await env.DB.prepare("UPDATE tv_lists SET name = ?, updatedAt = ? WHERE id = ?").bind(name, (/* @__PURE__ */ new Date()).toISOString(), id).run();
+          return json({ ok: true }, 200, cors);
+        }
+        if (method === "DELETE") {
+          await env.DB.batch([
+            env.DB.prepare("DELETE FROM tv_list_items WHERE listId = ?").bind(id),
+            env.DB.prepare("DELETE FROM tv_lists WHERE id = ?").bind(id)
+          ]);
+          return json({ ok: true }, 200, cors);
+        }
+      }
+      const listItemsMatch = path.match(/^\/api\/lists\/(\d+)\/items$/);
+      if (listItemsMatch) {
+        const id = parseInt(listItemsMatch[1]);
+        if (method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT tmdbId, imdbId, title, year, posterPath, overview, listedAt FROM tv_list_items WHERE listId = ? ORDER BY rank ASC, listedAt ASC"
+          ).bind(id).all();
+          return json(results, 200, cors);
+        }
+        if (method === "POST") {
+          const b = await request.json();
+          const tmdbId = Number(b.tmdbId);
+          const title = String(b.title ?? "").trim();
+          if (!tmdbId || !title) return json({ error: "tmdbId and title required" }, 400, cors);
+          const at = (/* @__PURE__ */ new Date()).toISOString();
+          const res = await env.DB.prepare(
+            `INSERT OR IGNORE INTO tv_list_items (listId, tmdbId, imdbId, title, year, posterPath, overview, rank, listedAt)
+             SELECT ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(rank), 0) + 1 FROM tv_list_items WHERE listId = ?), ?
+             WHERE EXISTS (SELECT 1 FROM tv_lists WHERE id = ?)`
+          ).bind(id, tmdbId, b.imdbId ?? null, title, b.year ?? null, b.posterPath ?? null, b.overview ?? null, id, at, id).run();
+          if (res.meta.changes) await env.DB.prepare("UPDATE tv_lists SET updatedAt = ? WHERE id = ?").bind(at, id).run();
+          return json({ added: res.meta.changes }, 200, cors);
+        }
+      }
+      const listItemMatch = path.match(/^\/api\/lists\/(\d+)\/items\/(\d+)$/);
+      if (listItemMatch && method === "DELETE") {
+        const id = parseInt(listItemMatch[1]);
+        const res = await env.DB.prepare("DELETE FROM tv_list_items WHERE listId = ? AND tmdbId = ?").bind(id, parseInt(listItemMatch[2])).run();
+        if (res.meta.changes) await env.DB.prepare("UPDATE tv_lists SET updatedAt = ? WHERE id = ?").bind((/* @__PURE__ */ new Date()).toISOString(), id).run();
+        return json({ removed: res.meta.changes }, 200, cors);
+      }
       return json({ error: "Not found" }, 404, cors);
     } catch (err) {
-      return json({ error: String(err) }, 500, cors);
+      if (err instanceof SyntaxError) return json({ error: "Invalid JSON" }, 400, cors);
+      console.error("Library operation failed", method, path, err);
+      return json({ error: "Library operation failed" }, 500, cors);
     }
   }
 };

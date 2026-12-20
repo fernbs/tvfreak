@@ -1,5 +1,6 @@
 {
   "name": "tvfreak-worker",
+  "type": "module",
   "private": true,
   "scripts": {
     "dev": "wrangler dev",
