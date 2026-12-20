@@ -1,5 +1,5 @@
 const prefix = 'tvfreak:' + self.registration.scope + ':'
-const cacheName = prefix + 'v6'
+const cacheName = prefix + 'v7'
 self.addEventListener('install', () => self.skipWaiting())
 self.addEventListener('activate', event => {
   event.waitUntil((async () => {
