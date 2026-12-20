@@ -1,7 +1,7 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
-import {laneFor, sources, rankPicks} from '../src/lib/recommend.ts'
+import {laneFor, sources, rankPicks, readPickFilters} from '../src/lib/recommend.ts'
 import {library} from './fixture.mjs'
 
 const tvWorker = process.env.TVFREAK_TV_WORKER || new URL('../tv-addon/worker.js', import.meta.url)
@@ -99,8 +99,8 @@ test('TV catalog rotates its first twelve when the result cache expires, without
     })
     const url='https://tv.test/catalog/series/tvf_recs_series.json'
     cache.set(url, Response.json({metas:[{id:'old'}]}, {headers:{'Cache-Control':'public, max-age=43200'}}))
-    const fetchRow=async()=>{
-      const res=await tv.fetch(new Request(url),{DB},{waitUntil(){}})
+    const fetchRow=async(target=url)=>{
+      const res=await tv.fetch(new Request(target),{DB},{waitUntil(){}})
       assert.equal(res.status,200)
       assert.equal(res.headers.get('cache-control'),'public, max-age=300')
       return (await res.json()).metas.slice(0,12).map(m=>m.id)
@@ -112,5 +112,39 @@ test('TV catalog rotates its first twelve when the result cache expires, without
     const b=await fetchRow()
     assert.equal(b.length,12)
     assert.ok(b.every(id=>!a.includes(id)))
+    const filtered=await fetchRow(url.replace('.json','/mix=comedy&era=recent&animation=hide.json'))
+    assert.equal(filtered.length,12)
+    assert.ok(filtered.every(id=>Number(id.slice(2))%4===1))
+    assert.deepEqual(await fetchRow(),b)
     assert.equal((await api('stats')).totalEpisodes,0)
   })
+
+test('Discovery constrains dates and genres at source, and ignores unknown options',()=>{
+  const filters=readPickFilters({mix:'comedy',era:'2010s',animation:'only',horror:'allow',skip:'1'})
+  assert.deepEqual(readPickFilters({mix:'prototype',era:'3000',horror:'yes',animation:16}),{})
+  assert.equal(Object.keys(filters).length,4)
+  for(const kind of ['tv','movie']) for(const {path} of sources(kind,[],[],43,filters)) {
+    const params=new URL(path,'https://test.invalid').searchParams
+    const date=kind==='movie'?'primary_release_date':'first_air_date'
+    assert.equal(params.get(date+'.gte'),'2010-01-01')
+    assert.equal(params.get(date+'.lte'),'2019-12-31')
+    assert.equal(params.get('with_genres'),'35,16')
+    assert.ok(!params.get('without_genres').split(',').includes('27'))
+  }
+})
+
+test('Filters apply to related suggestions, preserve history exclusions and keep difficult dramas out',()=>{
+  const pool=[card(1,[35,16]),card(2),card(3,[10765]),card(4,[35,27]),
+    {...card(5),first_air_date:'2009-12-31'},{...card(6),first_air_date:'2010-01-01'},
+    card(7,[18],'An uplifting new beginning'),card(8,[18,35],'A devastating tragedy'),card(9)]
+  const ids=filters=>rankPicks('tv',[{seed:'Earlier pick',items:pool}],[{tmdbId:9}],[],1,new Set(),'2025-01-01',filters)
+    .map(p=>p.id).sort()
+  assert.deepEqual(ids({mix:'comedy',era:'recent',animation:'hide'}),[2])
+  assert.deepEqual(ids({mix:'comedy',era:'recent',horror:'allow'}),[1,2,4])
+  assert.deepEqual(ids({era:'2010s'}),[6])
+  assert.deepEqual(ids({era:'classic'}),[5])
+  assert.deepEqual(ids({mix:'scifi'}),[3])
+  assert.deepEqual(ids({mix:'warm'}),[7])
+  assert.deepEqual(ids({animation:'only'}),[1])
+  assert.deepEqual(ids({mix:'adventure'}),[])
+})
