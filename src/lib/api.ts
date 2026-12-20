@@ -57,12 +57,6 @@ export async function getAllSeries(): Promise<Series[]> {
   return data.map(parseSeries)
 }
 
-export async function getSeriesById(id: number): Promise<Series | undefined> {
-  const res = await request(`${BASE}/api/series/${id}`)
-  const data: Record<string, unknown> = await res.json()
-  return parseSeries(data)
-}
-
 export async function addSeries(series: Omit<Series, 'id'>): Promise<number> {
   const body: Record<string, unknown> = {
     ...series,
@@ -78,12 +72,6 @@ export async function addSeries(series: Omit<Series, 'id'>): Promise<number> {
   })
   const data: { id: number } = await res.json()
   return data.id
-}
-
-export async function getExistingTitles(): Promise<Set<string>> {
-  const res = await request(`${BASE}/api/series/titles`)
-  const titles: string[] = await res.json()
-  return new Set(titles)
 }
 
 export async function updateSeries(id: number, changes: Partial<Series>, expectedUpdatedAt?: Date): Promise<Series | undefined> {
@@ -140,11 +128,6 @@ export async function unmarkSeasonEpisodes(seriesId: number, seasonNumber: numbe
   await request(`${BASE}/api/series/${seriesId}/watched/season/${seasonNumber}`, {
     method: 'DELETE',
   })
-}
-
-export async function isDbEmpty(): Promise<boolean> {
-  const series = await getAllSeries()
-  return series.length === 0
 }
 
 export interface DuplicateGroup {

@@ -93,14 +93,6 @@ export async function getStreamingProviders(countryCode: string): Promise<import
     .slice(0, 25)
 }
 
-export async function getTrending(page = 1): Promise<{ results: import('../types').TmdbSearchResult[]; totalPages: number }> {
-  const url = `${BASE_URL}/trending/tv/week?language=en-US&page=${page}`
-  const res = await fetch(url, { headers: headers() })
-  if (!res.ok) return { results: [], totalPages: 1 }
-  const data = await res.json()
-  return { results: data.results ?? [], totalPages: data.total_pages ?? 1 }
-}
-
 export async function getExternalIds(tmdbId: number): Promise<{ imdb_id: string | null }> {
   const url = `${BASE_URL}/tv/${tmdbId}/external_ids`
   const res = await fetch(url, { headers: headers() })
@@ -127,10 +119,6 @@ export async function getWatchProviders(
   } catch {
     return { flatrate: [], free: [], link: null }
   }
-}
-
-export async function getImdbRating(imdbId: string): Promise<string | null> {
-  return (await getRatings(imdbId)).imdb
 }
 
 export async function getRatings(imdbId: string): Promise<{ imdb: string | null; rt: string | null; mc: string | null }> {
@@ -173,13 +161,6 @@ export async function searchMovie(query: string, page = 1, year?: string): Promi
   if (year) params.set('primary_release_year', year)
   const res = await fetch(`${BASE_URL}/search/movie?${params}`, { headers: headers() })
   if (!res.ok) return { results: [], totalPages: 0 }
-  const data = await res.json()
-  return { results: (data.results ?? []).map(mapMovieResult), totalPages: data.total_pages ?? 1 }
-}
-
-export async function getTrendingMovies(page = 1): Promise<{ results: import('../types').TmdbSearchResult[]; totalPages: number }> {
-  const res = await fetch(`${BASE_URL}/trending/movie/week?language=en-US&page=${page}`, { headers: headers() })
-  if (!res.ok) return { results: [], totalPages: 1 }
   const data = await res.json()
   return { results: (data.results ?? []).map(mapMovieResult), totalPages: data.total_pages ?? 1 }
 }
