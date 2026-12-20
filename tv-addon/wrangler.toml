@@ -1,0 +1,13 @@
+name = "tvfreak-stremio"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+
+# La misma base de datos que usa la app TVFREAK
+[[d1_databases]]
+binding = "DB"
+database_name = "tvfreak"
+database_id = "13e56846-0113-4009-ae46-46e69ba3b348"
+
+# Secretos (no van aquí; se crean con "npx wrangler secret put NOMBRE"):
+#   TMDB_TOKEN      -> token largo de TMDB (el mismo que VITE_TMDB_BEARER_TOKEN)
+#   ACTIVATION_PIN  -> tu PIN para vincular la tele
