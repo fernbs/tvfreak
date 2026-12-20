@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { library } from './fixture.mjs'
+
+const tvWorker = process.env.TVFREAK_TV_WORKER || new URL('../tv-addon/worker.js', import.meta.url)
+
 import { readFileSync } from 'node:fs'
 import worker from '../worker/src/index.ts'
 import { progressUpdate } from '../src/lib/progress.ts'
@@ -96,8 +99,8 @@ test('Film import deduplicates within a batch. Deleting a list preserves films a
 
 // Optional local integration with the companion repository. No network or device.
 test('TV pause, resume, watchlist restoration and web synchronization',
-  {skip:!process.env.TVFREAK_TV_WORKER},async()=>{
-    const source = readFileSync(process.env.TVFREAK_TV_WORKER,'utf8') +
+  async()=>{
+    const source = readFileSync(tvWorker,'utf8') +
       '\nexport {scrobble, watchlistChange, lastActivities, LIBRARY}'
     const tv = await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
     const {api,DB,db} = library()
@@ -134,9 +137,9 @@ test('Web no-progress titles stay in Watchlist even when the daily job sets watc
 })
 
 test('TV routes and web agree through save → pause → resume → catch up → release → finish → unmark',
-  {skip:!process.env.TVFREAK_TV_WORKER},async t=>{
+  async t=>{
     const {api,DB,db} = library()
-    const source = readFileSync(process.env.TVFREAK_TV_WORKER,'utf8')
+    const source = readFileSync(tvWorker,'utf8')
     const tv = (await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))).default
     const env = { DB, ACTIVATION_PIN: '1234' }
     let aired = 2, ended = false

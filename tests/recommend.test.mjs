@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs'
 import {laneFor, sources, rankPicks} from '../src/lib/recommend.ts'
 import {library} from './fixture.mjs'
 
+const tvWorker = process.env.TVFREAK_TV_WORKER || new URL('../tv-addon/worker.js', import.meta.url)
+
 const card=(id,genres=[35],overview='')=>({
   id, genre_ids:genres, name:'Title '+id,overview, vote_average:7.6,vote_count:172,
   poster_path:'/art.jpg', first_air_date:'2021-01-01',
@@ -61,9 +63,9 @@ test('Saving, replacing and undoing a preference never fabricates watched episod
 })
 
 test('TV catalog and web ranking agree with shared hidden titles and watched history',
-  {skip:!process.env.TVFREAK_TV_WORKER},async t=>{
+  async t=>{
     const {api,DB}=library()
-    const source=readFileSync(process.env.TVFREAK_TV_WORKER,'utf8')+'\nexport {rankPicks, recsCatalog, ensureTable}'
+    const source=readFileSync(tvWorker,'utf8')+'\nexport {rankPicks, recsCatalog, ensureTable}'
     const tv=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
     const rows=[{tmdbId:1,title:'Owned'}]
     const plan=[{items:[...items,card(101,[27])]}]
@@ -80,9 +82,9 @@ test('TV catalog and web ranking agree with shared hidden titles and watched his
   })
 
 test('TV catalog rotates its first twelve when the result cache expires, without writing watch history',
-  {skip:!process.env.TVFREAK_TV_WORKER},async t=>{
+  async t=>{
     const {api,DB}=library()
-    const source=readFileSync(process.env.TVFREAK_TV_WORKER,'utf8')
+    const source=readFileSync(tvWorker,'utf8')
     const tv=(await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))).default
     const cache=new Map()
     const previous=globalThis.caches
