@@ -8,7 +8,9 @@ interface Props {
 }
 
 export function SegmentedProgress({ percent, label, steps = 20, className = '' }: Props) {
-  const values = progressSegments(percent, steps)
+  const playback = className === 'watch-progress' && typeof steps === 'number'
+  const continuous = playback && document.documentElement.hasAttribute('data-tv')
+  const values = progressSegments(percent, continuous ? 1 : steps)
   return <span className={'segment-track ' + className} role="progressbar"
     aria-label={label} aria-valuenow={Math.round(100 * values.reduce((a,b) => a+b, 0) / values.length)}>
     {values.map((value, i) => <span key={i}>

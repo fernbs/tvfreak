@@ -1,10 +1,10 @@
 import { RatingBadges } from './RatingBadges'
 import { useState, useRef, useCallback, useContext, createContext, useEffect, useMemo, type ReactNode } from 'react'
-import { BookmarkPlus, Play, Pause, ChevronRight, Film, Heart, RefreshCw, Sparkles, ThumbsDown, Tv, Eye, Shuffle, Compass, WandSparkles } from 'lucide-react'
+import { BookmarkPlus, Play, Pause, ChevronRight, Film, Heart, RefreshCw, Sparkles, ThumbsDown, Tv, Eye, Shuffle, Compass, WandSparkles, SlidersHorizontal, Check } from 'lucide-react'
 import { toast } from 'sonner'
 import { addMovie, addSeries, getAllListItems, getTaste, saveTaste } from '../lib/api'
 import { fetchPicks, IMG_BASE, posterUrl } from '../lib/tmdb'
-import { rankPicks, sources, type Taste, type Kind, type PickItem, type Pool, type HistoryRow } from '../lib/recommend'
+import { rankPicks, sources, filterOptions, readPickFilters, type PickFilters, type Taste, type Kind, type PickItem, type Pool, type HistoryRow } from '../lib/recommend'
 import type { Movie, Series, TmdbSearchResult } from '../types'
 import { LISTS_CHANGED } from './ListChips'
 
@@ -184,11 +184,19 @@ export function Related({kind,id,onSelect}:{kind:Kind;id:number;onSelect:(p:Pick
   </section>
 }
 
-function useSelection(kind:Kind) {
+const filterKey = 'tvfreak:filters:'+import.meta.env.BASE_URL
+const filterTitles = {mix:'Genre', era:'Release', animation:'Animation', horror:'Horror'}
+const groups = Object.keys(filterTitles) as (keyof PickFilters)[]
+function savedFilters():PickFilters {
+  try { return readPickFilters(JSON.parse(localStorage.getItem(filterKey) ?? '{}')) }
+  catch { return {} }
+}
+
+function useSelection(kind:Kind,filters:PickFilters) {
   const context=useContext(Picks)
   const rows=context[kind]
   const [round,setRound]=useState(()=>++sequence)
-  const [batch,setBatch]=useState<{kind:Kind; picks:PickItem[]}>()
+  const [batch,setBatch]=useState<{kind:Kind; filters:PickFilters; picks:PickItem[]}>()
   const [loading,setLoading]=useState(false)
   const [error,setError]=useState(false)
   const latest=useRef(context)
@@ -202,40 +210,43 @@ function useSelection(kind:Kind) {
     setError(false)
     const run=async()=>{
       const profile=latest.current
-      const plan=sources(kind,profile[kind],profile.taste,round)
+      const plan=sources(kind,profile[kind],profile.taste,round,filters)
       const muted=new Set([...recent.keys()].filter(k=>k.startsWith(kind)).map(k=>Number(k.slice(kind.length))))
       for(const item of previous.current) if(item.kind===kind) muted.add(item.id)
       const pools:Pool[]=[]
       let picks:PickItem[]=[]
       for(let attempt=0;attempt<3;attempt++) {
-        const queries=attempt===0 ? plan : sources(kind,profile[kind],[],round+attempt+3).slice(0,4)
+        const queries=attempt===0 ? plan : sources(kind,profile[kind],[],round+attempt+3,filters).slice(0,4)
         const results=await Promise.allSettled(queries.map(s=>fetchPicks(s,controller.signal)))
         if(controller.signal.aborted) return
         for(const result of results) if(result.status==='fulfilled') pools.push(result.value)
-        picks=rankPicks(kind,pools,latest.current[kind],latest.current.taste,round,muted)
+        picks=rankPicks(kind,pools,latest.current[kind],latest.current.taste,round,muted,undefined,filters)
         if(picks.filter(item=>!muted.has(item.id)).length>=12 || !pools.length) break
       }
       if(!pools.length) setError(true)
-      else if(picks.length || previous.current[0]?.kind!==kind) setBatch({kind,picks})
+      else if(picks.length || previous.current[0]?.kind!==kind) setBatch({kind,filters,picks})
       else setError(true)
       setLoading(false)
     }
     void run()
     return ()=>controller.abort()
-  },[kind,round,context.ready])
+  },[kind,filters,round,context.ready])
   const picks=useMemo(()=>{
-    if(batch?.kind!==kind || !context.ready) return []
+    if(batch?.kind!==kind || batch.filters!==filters || !context.ready) return []
     const blocked=new Set([...rows.map(r=>r.tmdbId),...context.taste.filter(t=>t.kind===kind && t.signal!=='more').map(t=>t.tmdbId)])
     return batch.picks.filter(p=>!blocked.has(p.id)).slice(0,12)
-  },[batch,kind,rows,context.taste,context.ready])
+  },[batch,kind,filters,rows,context.taste,context.ready])
   previous.current=picks
   return {picks,rotate,loading:loading||!context.ready,error}
 }
 
 export function ForYou({compact=false,onExplore}:{compact?:boolean;onExplore?:()=>void}) {
-  const batchAvailable=useRef(false)
+  const [filters,setFilters]=useState(savedFilters)
+  const [draft,setDraft]=useState<PickFilters|null>(null)
+  const filterButton=useRef<HTMLButtonElement>(null)
+  const activeCount=Object.keys(filters).length
   const [kind,setKind]=useState<Kind>('tv')
-  const {picks,rotate,loading,error}=useSelection(kind)
+  const {picks,rotate,loading,error}=useSelection(kind,filters)
   const {vote,open,save,taste,ready}=useContext(Picks)
   const [saving,setSaving]=useState(false)
   const [stopped,setStopped]=useState(()=>matchMedia('(prefers-reduced-motion: reduce)').matches)
@@ -274,29 +285,61 @@ export function ForYou({compact=false,onExplore}:{compact?:boolean;onExplore?:()
     },{threshold:.5})
     el.querySelectorAll('[data-pick]').forEach(card=>observerCards.observe(card))
     const timer=setInterval(()=>{
-      if (!visible || document.hidden || paused || stopped || saving || Date.now()-lastTouch.current<25000 ||
+      if (!visible || document.hidden || draft || paused || stopped || saving || Date.now()-lastTouch.current<25000 ||
         (el.contains(document.activeElement) && document.activeElement?.matches(':focus-visible')) ||
         document.querySelector('[aria-modal=true]')) return
       if(!compact && index<picks.length-1) setIndex(index+1)
       else if(!loading) { setIndex(0); rotate() }
     },compact?120000:30000)
     return ()=>{clearInterval(timer);observer.disconnect();observerCards.disconnect()}
-  },[item,picks,paused,stopped,saving,compact,loading,index,rotate])
+  },[item,picks,draft,paused,stopped,saving,compact,loading,index,rotate])
   function refresh(){setIndex(0);rotate();rail.current?.scrollTo(0,0)}
-  if(item) batchAvailable.current=true
-  if(compact && !item && kind==='tv' && !batchAvailable.current) return null
+  function closeFilters() {
+    setDraft(null)
+    filterButton.current?.focus({preventScroll:true})
+  }
+  function applyFilters() {
+    const next=readPickFilters(draft)
+    try { localStorage.setItem(filterKey,JSON.stringify(next)) }
+    catch { toast.info('Filters will only apply during this visit.') }
+    setFilters(next)
+    closeFilters()
+    refresh()
+    section.current?.scrollIntoView({block:'nearest'})
+  }
   return <section className={'picks'+(compact?' compact':'')} ref={section}
     onPointerDown={()=>{lastTouch.current=Date.now()}} onPointerEnter={e=>{if(e.pointerType==='mouse')setPaused(true)}} onPointerLeave={()=>setPaused(false)}>
     <div className="picks-header">
       <h2><Sparkles size={19}/>For you</h2>
       {<div className="pick-type">{(['tv','movie'] as Kind[]).map(k=>
         <button key={k} aria-pressed={kind===k} onClick={()=>{setKind(k);setIndex(0);rail.current?.scrollTo(0,0)}}>{k==='tv'?'Series':'Films'}</button>)}</div>}
+      <button ref={filterButton} className="mix pick-filters-toggle" aria-label="Filter recommendations"
+        aria-expanded={!!draft} onClick={()=>setDraft(draft?null:filters)}>
+        <SlidersHorizontal size={18}/><span>Filters</span>{activeCount>0 && <b>{activeCount}</b>}
+      </button>
       <button className="mix" aria-label="Refresh recommendations" disabled={loading} onClick={refresh}>
         {loading?<RefreshCw size={17} className="animate-spin"/>:<Shuffle size={18}/>}<span>New mix</span>
       </button>
       {compact && <button className="mix" aria-label="Open Discover" onClick={onExplore}><ChevronRight size={19}/></button>}
     </div>
-    {!item ? <div className="picks-empty" role="status"><Compass size={28}/>{!ready?'Waiting for your library…':loading?'Finding your next favourite…':error?'Couldn’t load recommendations. Try a new mix.':'No new matches in this mix. Try another.'}</div> : <>
+    {draft && <div className="pick-filters" role="group" aria-label="Recommendation filters"
+      onKeyDown={e=>{if(e.key==='Escape'||e.key==='BrowserBack'){e.preventDefault();closeFilters()}}}>
+      {groups.map(key=><fieldset key={key}>
+        <legend>{filterTitles[key]}</legend>
+        <div>{Object.entries(filterOptions[key]).map(([value,label])=>{
+          const selected=(draft[key] ?? '')===value
+          return <button key={value} aria-pressed={selected} onClick={()=>setDraft({...draft,[key]:value})}>
+            {selected && <Check size={14}/>}{label}
+          </button>
+        })}</div>
+      </fieldset>)}
+      <div className="pick-filter-actions">
+        <button onClick={()=>setDraft({})}>Reset filters</button>
+        <button onClick={closeFilters}>Cancel</button>
+        <button onClick={applyFilters}>Apply</button>
+      </div>
+    </div>}
+    {!item ? <div className="picks-empty" role="status"><Compass size={28}/>{!ready?'Waiting for your library…':loading?'Finding your next favourite…':error?'Couldn’t load recommendations. Try a new mix.':activeCount?'No matches. Try fewer filters or a new mix.':'No new matches in this mix. Try another.'}</div> : <>
       {!compact && <article className="pick-hero" data-pick={item.id}>
         <img key={item.id} alt="" className={item.backdrop_path?'landscape':'portrait'} src={item.backdrop_path?IMG_BASE+'/w1280'+item.backdrop_path:posterUrl(item.poster_path,'w500')!}/>
         <button className="pause-mix" aria-label={stopped?'Resume rotation':'Pause rotation'} onClick={()=>setStopped(!stopped)}>

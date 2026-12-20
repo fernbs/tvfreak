@@ -134,6 +134,24 @@ try {
   await page.waitForFunction(title=>document.querySelector('.pick-hero h3').textContent!==title,before[0])
   const after=await page.locator('.pick-rail strong').allTextContents()
   assert.ok(after.every(s=>!before.includes(s) && s!==paused && s!==saved))
+  const filterButton=page.getByLabel('Filter recommendations')
+  const panel=page.getByRole('group',{name:'Recommendation filters'})
+  const choose=name=>panel.getByRole('button',{name,exact:true}).click()
+  await filterButton.click()
+  await choose('Comedy')
+  await choose('Since 2020')
+  await choose('Apply')
+  await hero.waitFor()
+  const labels=await page.locator('.picks .pick-rail small').allTextContents()
+  assert.ok(labels.length>0 && labels.every(label=>label==='Comedy'))
+  await filterButton.click()
+  await choose('Before 2010')
+  await choose('Apply')
+  await page.getByText(/No matches. Try fewer filters/).waitFor()
+  await filterButton.click()
+  await choose('Since 2020')
+  await choose('Apply')
+  await hero.waitFor()
   const accent=()=>page.evaluate(()=>document.documentElement.style.getPropertyValue('--color-accent'))
   assert.equal(await accent(),'#A6FF38')
   await page.getByRole('button',{name:'Settings'}).click()
@@ -156,6 +174,14 @@ try {
   await unlock('test-only')
   const banner = page.locator('.spotlight')
   await page.locator('.poster-card').filter({ hasText:'Test series' }).waitFor()
+  assert.equal(await banner.locator('.watch-progress>span').count(),1)
+  await filterButton.click()
+  for (const value of ['Comedy','Since 2020']) {
+    assert.equal(await panel.getByRole('button',{name:value,exact:true}).getAttribute('aria-pressed'),'true')
+  }
+  await choose('Reset filters')
+  await choose('Apply')
+  assert.equal(await filterButton.locator('b').count(),0)
   await banner.focus()
   await page.keyboard.press('ArrowRight')
   assert.equal(await banner.locator('strong').innerText(),'Paused film')
@@ -176,6 +202,7 @@ try {
   await resume.getByText('Seguir viendo').waitFor()
   const progress = resume.getByRole('progressbar')
   assert.equal(await progress.getAttribute('aria-valuenow'),'41')
+  assert.equal(await resume.locator('.watch-progress>span').count(),20)
   assert.equal(await phone.locator('.primary-nav').isVisible(),false)
   for (const [width,height] of [[320,568],[375,812],[430,932],[844,390],[390,844]]) {
     await phone.setViewportSize({width,height})
@@ -185,11 +212,11 @@ try {
       return [Math.abs(rect('.home-switch button:first-child').left - rect('.spotlight').left) < 1,
         rect('.home-switch button:nth-child(2)').left - rect('.home-switch button:first-child').right <= 25,
         rect('.home-switch button:last-child').right <= innerWidth,
-        rect('.wordmark').top >= 21,rect('.phone-menu-trigger').right <= innerWidth,
+        rect('.picks-header button:last-child').right <= innerWidth,rect('.wordmark').top >= 21,rect('.phone-menu-trigger').right <= innerWidth,
         Math.abs(rect('main').bottom - innerHeight) <= 1,rect('.spotlight-action').right < rect('.resume-controls').left,
         rect('.watch-progress').bottom < rect('.spotlight').bottom-10]
     })
-    assert.deepEqual(geometry,Array(8).fill(true),'Phone layout '+width+' '+JSON.stringify(geometry))
+    assert.deepEqual(geometry,Array(9).fill(true),'Phone layout '+width+' '+JSON.stringify(geometry))
   }
   await phone.getByLabel('Next title').click()
   await resume.getByText('Paused film').waitFor()

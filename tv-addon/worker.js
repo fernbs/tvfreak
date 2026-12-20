@@ -267,14 +267,54 @@ function variation(id, round) {
   return n - Math.floor(n)
 }
 
-function sources(kind, rows, taste, round)          {
+const filterOptions = {
+  mix: {'':'All genres', scifi:'Sci-fi & fantasy', comedy:'Comedy', adventure:'Action & adventure', thriller:'Thriller & mystery', warm:'Feel-good drama'},
+  era: {'':'Any year', recent:'Since 2020', '2010s':'2010–2019', classic:'Before 2010'},
+  animation: {'':'Any', hide:'Exclude', only:'Only animation'},
+  horror: {'':'Exclude', allow:'Allow'},
+}
+
+function readPickFilters(raw)             {
+  const clean             = {}
+  if (!raw || typeof raw!=='object') return clean
+  for (const key of Object.keys(filterOptions)) {
+    const value=(raw)[key]
+    if (value && typeof value==='string' && Object.hasOwn(filterOptions[key],value)) clean[key]=value
+  }
+  return clean
+}
+
+function genresFor(kind, mix)          {
+  switch(mix) {
+    case 'scifi': return kind==='tv'?[10765]:[14,878]
+    case 'comedy': return [35]
+    case 'adventure': return kind==='tv'?[10759]:[12,28]
+    case 'thriller': return kind==='tv'?[9648,80]:[9648,53,80]
+    case 'warm': return [18]
+    default: return []
+  }
+}
+
+function sources(kind, rows, taste, round, filters            ={})          {
   const tv = kind === 'tv'
   const lanes = tv ? ['10765','35','10759','9648|80','18,35'] : ['14|878','35','12','28|53','18,10749']
+  const genres=genresFor(kind,filters.mix)
+  const exclude=tv?[10762,10763,10764,10767,10766,10768]:[10752]
+  if (!tv && filters.horror!=='allow') exclude.push(27)
+  if (filters.animation==='hide') exclude.push(16)
+  const date=tv?'first_air_date':'primary_release_date'
   const choices = [0,1,2,3,4]
   const paths          = choices.map(i => {
     const deep = (round+i) % 3 !== 0
+    let genre=genres.length?genres.join('|'):lanes[i]
+    if (filters.mix==='warm') genre=['18,10751','18,35','18','18,10751','18,35'][i]
+    // TMDB uses commas for AND, pipes for OR. Select one alternative per animation query.
+    if (filters.animation==='only') {
+      const alternatives=genre.split('|')
+      genre=alternatives[(round+i)%alternatives.length]+',16'
+    }
     const params = new URLSearchParams({
-      with_genres:lanes[i], without_genres:tv?'10762,10763,10764,10767,10766,10768':'27,10752', 'vote_count.gte':tv?'35':'70',
+      with_genres:genre, without_genres:exclude.join(','), 'vote_count.gte':tv?'35':'70',
       'vote_average.gte':tv?'6.7':'6.3',
       sort_by:deep?'vote_average.desc':'popularity.desc',
       page:String(1 + ((round * 7 + i * 5) % (deep ? 18 : 6))),
@@ -283,7 +323,19 @@ function sources(kind, rows, taste, round)          {
     if (i === 0) params.set('page','1')
     if (i===1 || i===2 || i===4) params.set('vote_count.lte',tv?'1400':'2600')
     if (i===4) params.set('page',String(1+round%8))
-    if (i === 0) params.set(tv?'first_air_date_year':'primary_release_year',
+    if (filters.era==='recent') params.set(date+'.gte','2020-01-01')
+    if (filters.era==='2010s') {
+      params.set(date+'.gte','2010-01-01')
+      params.set(date+'.lte','2019-12-31')
+    }
+    if (filters.era==='classic') params.set(date+'.lte','2009-12-31')
+    if (genres.length || filters.animation==='only' || filters.era) {
+      // Retain broad, high-quality sources even for narrow combinations.
+      if (i<2) {
+        params.set('page','1')
+        params.set('sort_by',i===0?'popularity.desc':'vote_average.desc')
+      } else params.set('page',String(2+(round+i)%6))
+    } else if (i === 0) params.set(tv?'first_air_date_year':'primary_release_year',
       String(new Date().getFullYear()-round%15))
     return {path:'/discover/'+kind+'?'+params}
   })
@@ -304,16 +356,20 @@ function sources(kind, rows, taste, round)          {
 
 // TMDB groups television fantasy with science fiction, and has no separate
 // horror genre for shows. Check English and Spanish metadata on both surfaces.
-function laneFor(item) {
+function laneFor(item, allowHorror=false) {
   const g = item.genre_ids ?? []
   const has = (...ids)=>ids.some(id=>g.includes(id))
   const plot = [item.title,item.name,item.overview].join(' ').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
-  if (item.adult || has(27,10752,10768,10762,10763,10764,10767,10766) || /\b(horror|terror|terrorifico\w*|terrorize\w*|aterroriza\w*|evil spirits?|espiritus malignos|chilling|escalofriante\w*|gore|slasher|zombies?|undead|demonic|possessed|posesion demoniaca|haunted house|bloodthirsty|terrifying|haunting|pesadilla|nightmarish|sadistic|macabre|satanic|satanic[oa]|devastating tragedy|deadly virus|survival horror|paranormal|brutalidad|serial killer|asesino en serie|tortur\w*|rape|sexual assault|violacion|abuso sexual|suicid\w*|terminal illness|cancer|holocaust\w*|genocid\w*|violencia domestica|domestic abuse|child abuse|grief|bereavement|devastating loss|duelo|brutal murder|asesinato brutal)\b/.test(plot)) return ''
+  if (item.adult || has(10752,10768,10762,10763,10764,10767,10766)) return ''
+  const horror = has(27) || /\b(horror|terror|terrorifico\w*|terrorize\w*|aterroriza\w*|evil spirits?|espiritus malignos|chilling|escalofriante\w*|gore|slasher|zombies?|undead|demonic|possessed|posesion demoniaca|haunted house|bloodthirsty|terrifying|haunting|pesadilla|nightmarish|sadistic|macabre|satanic|satanic[oa]|survival horror|paranormal)\b/.test(plot)
+  if (horror && !allowHorror) return ''
+  if (/\b(devastating tragedy|deadly virus|brutalidad|serial killer|asesino en serie|tortur\w*|rape|sexual assault|violacion|abuso sexual|suicid\w*|terminal illness|cancer|holocaust\w*|genocid\w*|violencia domestica|domestic abuse|child abuse|grief|bereavement|devastating loss|duelo|brutal murder|asesinato brutal)\b/.test(plot)) return ''
   if (has(80) && /\b(disappearance|vanished|disappeared|desaparicion|desaparecid\w*|pimp|homicide|homicidio|trafficking|trata de|abduction|true crime)\b/.test(plot)) return ''
   const warm = /\b(heartwarming|uplifting|feel.good|second chance|unlikely friendship|found family|new beginning|reencuentro|segunda oportunidad|entranable|amistad inesperada|volver a empezar)\b/.test(plot)
   if (has(18,80) && /\b(raw (urban)?drama|gritty|desgarrador\w*|imprisoned|ruthless|caged|devastating|desolador\w*|torn apart|destrozad\w*)\b/.test(plot)) return ''
   if (has(18) && /\b(fleeing the war|huye de la guerra|last survivor|ultimo superviviente|murder|asesinato|tragedy|tragedia|tragic|tragic[oa]|death of|muerte de|kidnapped|secuestro|abuse|abuso|addiction|adiccion|trauma|violent|violencia|war.torn|revenge|venganza|brutal|despair|massacre)\b/.test(plot)) return ''
   if (has(18) && !warm && (g[0]===18 && !has(35,10751) || !has(14,878,10765,12,10759,28,35,53,9648,10751))) return ''
+  if (horror) return 'Horror'
   if (has(14,10765,878)) return 'Sci-fi & fantasy'
   if (has(18) && (warm || has(10751)) && !has(53,9648,80)) return 'Feel-good drama'
   if (has(35)) return 'Comedy'
@@ -324,7 +380,8 @@ function laneFor(item) {
 }
 
 function rankPicks(kind, pools, rows, taste, round,
-  recent             = new Set(), today = new Date().toISOString().slice(0,10))            {
+  recent             = new Set(), today = new Date().toISOString().slice(0,10), filters            ={})            {
+  const genres=genresFor(kind,filters.mix)
   const known = new Set(rows.map(r=>r.tmdbId))
   const normalize=(s)=>s.toLowerCase().trim().replace(/\s+/g,' ')
   const unmatched=new Set(rows.filter(r=>!r.tmdbId && r.title).map(r=>normalize(r.title)))
@@ -347,8 +404,13 @@ function rankPicks(kind, pools, rows, taste, round,
       const date = item.first_air_date || item.release_date || ''
       const name = item.name || item.title
       if (!name || !item.poster_path || !item.id || known.has(item.id) || unmatched.has(normalize(name)) || !date || date>today) continue
-      const lane = laneFor(item)
-      if (!lane) continue
+      if (filters.era==='recent' && date<'2020' || filters.era==='classic' && date>='2010' ||
+          filters.era==='2010s' && (date<'2010' || date>='2020')) continue
+      const animated=item.genre_ids?.includes(16)
+      if (filters.animation==='hide' && animated || filters.animation==='only' && !animated) continue
+      if (genres.length && !genres.some(g=>item.genre_ids?.includes(g))) continue
+      const lane = laneFor(item,filters.horror==='allow')
+      if (!lane || filters.mix==='warm' && lane!=='Feel-good drama') continue
       const rating = item.vote_average ?? 0
       const votes = item.vote_count ?? 0
       if (rating < (kind==='tv'?6.5:6.1) || votes < 12) continue
@@ -405,26 +467,26 @@ async function profileFor(env, kind) {
   return {rows:[...library.results.map(withGenres),...lists.results], taste:preferences.results.map(withGenres)}
 }
 
-async function tvSuggestions(env,kind,seed,recent) {
+async function tvSuggestions(env,kind,seed,recent,filters) {
   const round = Math.floor(Date.now()/600000)
   const {rows,taste} = await profileFor(env,kind)
   const plan = seed ? ['recommendations','similar'].map(path=>({path:`/${kind}/${seed}/${path}`}))
-    : sources(kind,rows,taste,round)
+    : sources(kind,rows,taste,round,filters)
   if (seed) rows.push({tmdbId:seed})
   const pools=await Promise.all(plan.map(async source=>({
     seed:source.seed,
     items:await tmdb(env,source.path).then(r=>r.results || []).catch(()=>[]),
   })))
-  return rankPicks(kind,pools,rows,taste,round,recent)
+  return rankPicks(kind,pools,rows,taste,round,recent,undefined,filters)
 }
 
-async function recsCatalog(env,kind,type,seed,request) {
+async function recsCatalog(env,kind,type,seed,request,filters) {
   // Cool down the last few mixes per edge location. A cache miss is harmless.
   // Never write a browsing history to the user's library on a catalog GET.
   const key=request && new Request(new URL('/rotation/'+kind,request.url))
   const prior=key && await caches.default.match(key).then(r=>r?.json()).catch(()=>null)
   const recent=new Set(Array.isArray(prior)?prior:[])
-  const top=(await tvSuggestions(env,kind,seed,recent)).slice(0,26)
+  const top=(await tvSuggestions(env,kind,seed,recent,filters)).slice(0,26)
   const ids=await resolveImdb(env,kind,top.map(t=>t.id),26)
   const resolved=top.filter(t=>ids.get(t.id))
   if (key && resolved.length) {
@@ -528,7 +590,7 @@ export default {
 
         if (id === 'tvf_recs_series' || id === 'tvf_recs_movies') {
           if (extra.skip && extra.skip !== '0') return json({ metas: [] }, 3600)
-          return cached(request, ctx, 300, () => recsCatalog(env, kind, type, undefined, request))
+          return cached(request, ctx, 300, () => recsCatalog(env, kind, type, undefined, request, readPickFilters(extra)))
         }
 
         if (id === 'tvf_similar_series' || id === 'tvf_similar_movies') {
