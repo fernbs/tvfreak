@@ -6,9 +6,9 @@ export const ACCESS_REQUIRED = 'tvfreak:access-required'
 let accessKey = ''
 export function setLibraryKey(value: string) { accessKey = value.trim() }
 
-async function request(url: string, init?: RequestInit): Promise<Response> {
+async function request(url: string, init?: RequestInit, timeout = 15000): Promise<Response> {
   const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), 15000)
+  const timer = setTimeout(() => controller.abort(), timeout)
   try {
     const headers = new Headers(init?.headers)
     const key = accessKey
@@ -20,6 +20,18 @@ async function request(url: string, init?: RequestInit): Promise<Response> {
     if (!res.ok) throw new Error(res.status === 409 ? 'Library changed. Refresh and try again.' : `HTTP ${res.status}`)
     return res
   } finally { clearTimeout(timer) }
+}
+
+export const SYNC_INTERVAL = 3000
+export type LibraryVersion = { series: string; movies: string; lists: string }
+
+export async function getLibraryVersion(): Promise<LibraryVersion> {
+  const res = await request(`${BASE}/api/library-version`, undefined, SYNC_INTERVAL)
+  const version = await res.json()
+  if (![version.series, version.movies, version.lists].every(v => typeof v === 'string' && v.length > 0)) {
+    throw new Error('Invalid library version')
+  }
+  return version
 }
 
 function arrayField(raw: unknown): unknown[] | null {
