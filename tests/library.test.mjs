@@ -230,3 +230,48 @@ test('Background release updates return the new queue without an extra refresh',
   const result = await api('series/1',{status:'watching',expectedUpdatedAt:row.updatedAt},200,'PATCH')
   assert.equal(result.series.queue,'watching')
 })
+
+test('A foreground TV detects mobile saves, removal and list edits without waiting for cache expiry', async t => {
+  const { api, DB } = library()
+  const tv = (await import(tvWorker)).default
+  t.mock.method(globalThis, 'fetch', async url => {
+    assert.match(String(url), /external_ids/)
+    if (String(url).includes('/movie/')) return new Response('', { status: 503 })
+    return Response.json({imdb_id:'tt7654321'})
+  })
+  async function read(path) {
+    const response = await tv.fetch(new Request('https://tv.test/' + path), {DB}, {})
+    assert.equal(response.status, 200)
+    assert.match(response.headers.get('Cache-Control'), /no-store/)
+    return response
+  }
+  async function version() {
+    const stamp = await (await read('library-version')).text()
+    assert.match(stamp, /^[0-9a-f]{24}(\.[0-9a-f]{24}){3}$/)
+    return stamp.split('.')
+  }
+  const ids = async (type, name) =>
+    (await (await read('catalog/' + type + '/' + name + '.json')).json()).metas.map(m => m.id)
+  const before = await version()
+  assert.deepEqual(await ids('series', 'tvf_series_pending'), [])
+  await api('series', {...title, status:'watching'}, 201)
+  const series = await version()
+  assert.notEqual(series[0], before[0])
+  assert.equal(series[1], before[1])
+  assert.deepEqual(await ids('series', 'tvf_series_pending'), ['tt7654321'])
+  await api('movies', {...title, title:'Movie'}, 201)
+  const movies = await version()
+  assert.equal(movies[0],series[0])
+  assert.notEqual(movies[1],series[1])
+  assert.deepEqual(await ids('movie', 'tvf_movies_pending'), ['tmdb:20'])
+  assert.deepEqual(await version(),movies)
+  await api('movies/1',undefined,200,'DELETE')
+  assert.notEqual((await version())[1], movies[1])
+  assert.deepEqual(await ids('movie', 'tvf_movies_pending'), [])
+  const list = await api('lists',{name:'Weekend'},201)
+  await api('lists/'+list.id+'/items',{tmdbId:20,title:'Movie'})
+  const saved = await version()
+  assert.notEqual(saved[2],movies[2])
+  assert.deepEqual(await ids('movie', 'tvf_list_'+list.id),['tmdb:20'])
+  assert.deepEqual(await version(),saved)
+})
