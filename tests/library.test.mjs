@@ -108,7 +108,11 @@ test('TV pause, resume, watchlist restoration and web synchronization',
     const movie={ids:{tmdb:20}}
     assert.equal((await tv.watchlistChange({DB},{movies:[movie]},true)).added.movies,1)
     assert.equal((await api('movies/1')).status,'plantowatch')
+    const saved = await api('library-version')
     await tv.scrobble({DB},'pause',{movie,progress:44})
+    const pausedMovie = await api('library-version')
+    assert.notEqual(pausedMovie.movies, saved.movies)
+    assert.equal(pausedMovie.series, saved.series)
     assert.equal((await api('movies/1')).queue,'watching')
     assert.equal(db.prepare(tv.LIBRARY.tvf_movies_watching.sql).all().length,1)
     await tv.scrobble({DB},'start',{movie,progress:0})
@@ -186,7 +190,11 @@ test('TV routes and web agree through save → pause → resume → catch up →
     await verify('watchlist')
     await post('start',1,0)
     await verify('watchlist')
+    const beforePause = await api('library-version')
     await post('pause',1,31)
+    const afterPause = await api('library-version')
+    assert.notEqual(afterPause.series, beforePause.series)
+    assert.equal(afterPause.movies, beforePause.movies)
     await verify('watching')
     const paused = await route('trakt/sync/playback/episodes')
     assert.equal(paused[0].progress,31)
@@ -196,6 +204,7 @@ test('TV routes and web agree through save → pause → resume → catch up →
     await route('trakt/sync/watchlist/remove',{shows:[show]})
     await verify('watching')
     await post('stop',1,81)
+    assert.notEqual((await api('library-version')).series, afterPause.series)
     await verify('watching')
     await post('stop',2,80)
     await verify('caughtup')
@@ -209,6 +218,17 @@ test('TV routes and web agree through save → pause → resume → catch up →
     await verify('watching')
     assert.equal((await api('stats')).totalEpisodes,2)
   })
+
+test('Mobile version checks respect library access and bypass caches', async () => {
+  const {DB} = library()
+  const env = {DB, LIBRARY_TOKEN:'test-only'}
+  const read = headers => worker.fetch(new Request('https://library.test/api/library-version',{headers}),env)
+  assert.equal((await read()).status,401)
+  const result = await read({Authorization:'Bearer test-only', Origin:'https://fernbs.github.io'})
+  assert.equal(result.status,200)
+  assert.match(result.headers.get('Cache-Control'),/no-store/)
+  assert.equal(result.headers.get('Access-Control-Allow-Origin'),'https://fernbs.github.io')
+})
 
 test('A protected library requires a key for reads and writes and allows preflight',async()=>{
   const {DB,api} = library()
@@ -247,6 +267,8 @@ test('A foreground TV detects mobile saves, removal and list edits without waiti
   }
   async function version() {
     const stamp = await (await read('library-version')).text()
+    const [series, movies, lists] = stamp.split('.')
+    assert.deepEqual(await api('library-version'), {series, movies, lists})
     assert.match(stamp, /^[0-9a-f]{24}(\.[0-9a-f]{24}){3}$/)
     return stamp.split('.')
   }

@@ -3,7 +3,11 @@ import { lazy, Suspense, useState, useEffect, useCallback, useRef } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { Settings, Grid2X2, Grid3X3, List } from 'lucide-react'
 import { useViewMode, type ViewMode } from './lib/useViewMode'
-import { ACCESS_REQUIRED, setLibraryKey, getAllSeries, getDuplicates, getAllMovies, type DuplicateGroup } from './lib/api'
+import {
+  ACCESS_REQUIRED, setLibraryKey, getAllSeries, getDuplicates, getAllMovies, type DuplicateGroup,
+  getLibraryVersion, SYNC_INTERVAL, type LibraryVersion,
+} from './lib/api'
+import { LISTS_CHANGED } from './components/ListChips'
 import { refreshLibrary } from './lib/refresh'
 import type { Series, Movie } from './types'
 import { BottomNav, PhoneMenu } from './components/BottomNav'
@@ -42,6 +46,7 @@ export default function App() {
   const viewMode = viewModeMap[tab as keyof typeof viewModeMap] ?? homeViewMode
   const setViewMode = setViewModeMap[tab as keyof typeof setViewModeMap] ?? setHomeViewMode
   const [allSeries, setAllSeries] = useState<Series[]>([])
+  const [historyRevision, setHistoryRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [locked, setLocked] = useState<'required' | 'invalid' | null>(null)
   const [workerError, setWorkerError] = useState(false)
@@ -61,20 +66,21 @@ export default function App() {
   const [showMigration, setShowMigration] = useState(false)
   const [migrationDone, setMigrationDone] = useState(() => localStorage.getItem(MIGRATION_KEY) === 'true')
 
-  const loadSeries = useCallback(async () => {
+  const loadSeries = useCallback(async (silent = false) => {
     const id = ++pendingSeries.current
     try {
       const data = await getAllSeries()
       if (id !== pendingSeries.current) return
       setAllSeries(data)
+      setHistoryRevision(id)
       setWorkerError(false)
       return data
     } catch {
-      if (id === pendingSeries.current) setWorkerError(true)
+      if (!silent && id === pendingSeries.current) setWorkerError(true)
     }
   }, [])
 
-  const loadMovies = useCallback(async () => {
+  const loadMovies = useCallback(async (silent = false) => {
     const id = ++pendingMovies.current
     try {
       const data = await getAllMovies()
@@ -83,7 +89,7 @@ export default function App() {
       setMovieError(false)
       return data
     } catch {
-      if (id === pendingMovies.current) setMovieError(true)
+      if (!silent && id === pendingMovies.current) setMovieError(true)
     }
   }, [])
 
@@ -101,28 +107,71 @@ export default function App() {
       (row, changes) => setAllSeries(prev => prev.map(item => item === row ? {...item, ...changes} : item)),
       (row, changes) => setAllMovies(prev => prev.map(item => item === row ? {...item, ...changes} : item)),
     )
+    return { series, movies }
   }, [loadMovies, loadSeries])
 
   useEffect(() => {
+    if (locked) return
+    let active = true
+    let busy = false
+    let initialized = false
+    let applied: Partial<LibraryVersion> = {}
     const lock = (event: Event) => {
+      active = false
+      pendingSeries.current++
+      pendingMovies.current++
       refresh.current?.abort()
       setLocked((event as CustomEvent<boolean>).detail ? 'invalid' : 'required')
     }
+    const sync = async (full = false) => {
+      if (!active || busy || document.hidden || (!navigator.onLine && initialized)) return
+      busy = true
+      try {
+        // Read the stamp first so a TV write during loading is seen on the next tick.
+        const next = await getLibraryVersion().catch(() => null)
+        if (!active || document.hidden) return
+        if (full || !initialized) {
+          const result = await reload()
+          if (!active) return
+          if (initialized && next?.lists !== applied.lists) window.dispatchEvent(new Event(LISTS_CHANGED))
+          applied = {
+            series: result?.series && next?.series,
+            movies: result?.movies && next?.movies,
+            lists: next?.lists,
+          }
+          initialized = true
+          return
+        }
+        if (!next) return
+        if (next.lists !== applied.lists) {
+          window.dispatchEvent(new Event(LISTS_CHANGED))
+          applied.lists = next.lists
+        }
+        // Leave failed or superseded reads pending for the next check.
+        await Promise.all([
+          next.series !== applied.series && loadSeries(true).then(rows => { if (rows) applied.series = next.series }),
+          next.movies !== applied.movies && loadMovies(true).then(rows => { if (rows) applied.movies = next.movies }),
+        ])
+      } finally { busy = false }
+    }
     window.addEventListener(ACCESS_REQUIRED,lock)
-    void reload()
-    const resume = () => { if (!document.hidden) void reload() }
+    const resume = () => { void sync(true) }
+    resume()
+    const interval = window.setInterval(() => void sync(), SYNC_INTERVAL)
     const restore = (event: PageTransitionEvent) => { if (event.persisted) resume() }
     window.addEventListener('pageshow', restore)
     document.addEventListener('visibilitychange', resume)
     window.addEventListener('online', resume)
     return () => {
+      active = false
+      window.clearInterval(interval)
       refresh.current?.abort()
       window.removeEventListener('pageshow', restore)
       document.removeEventListener('visibilitychange', resume)
       window.removeEventListener(ACCESS_REQUIRED,lock)
       window.removeEventListener('online', resume)
     }
-  }, [reload])
+  }, [locked, reload, loadSeries, loadMovies])
 
   function openSeries(s: Series) { setSeriesStack([s]) }
   function pushSeries(s: Series) { setSeriesStack(prev => [...prev, s]) }
@@ -142,7 +191,6 @@ export default function App() {
       setLibraryKey(String(new FormData(event.currentTarget).get('key')))
       setLocked(null)
       setLoading(true)
-      void reload()
     }}>
       <TVFreakIcon size={40} />
       <h1 className="text-xl font-bold">Unlock TVFREAK</h1>
@@ -192,7 +240,7 @@ export default function App() {
           <div className="w-1.5 h-1.5 rounded-full bg-rose-400 shrink-0" />
           <p className="text-xs text-rose-400/90 flex-1">Couldn’t refresh {workerError && movieError ? 'your library' : workerError ? 'your series' : 'your films'}.</p>
           <button
-            onClick={reload}
+            onClick={() => void reload()}
             className="text-xs text-rose-400/60 underline shrink-0"
           >
             Retry
@@ -200,7 +248,7 @@ export default function App() {
         </div>
       )}
 
-      <PicksProvider reload={reload} series={allSeries} movies={allMovies} enabled={!loading && !workerError && !movieError}
+      <PicksProvider reload={async () => { await reload() }} series={allSeries} movies={allMovies} enabled={!loading && !workerError && !movieError}
         openSeries={openSeries} openMovie={setSelectedMovie}>
       {/* Tab content */}
       <main className="flex-1 overflow-hidden min-h-0">
@@ -237,7 +285,7 @@ export default function App() {
           />
         )}
         {tab === 'stats' && (
-          <StatsTab allSeries={allSeries} allMovies={allMovies} />
+          <StatsTab allSeries={allSeries} allMovies={allMovies} historyRevision={historyRevision} />
         )}
         {tab === 'discover' && (
           <DiscoverTab

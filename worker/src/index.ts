@@ -69,6 +69,32 @@ function json(data: unknown, status = 200, cors: Record<string, string>) {
   })
 }
 
+// Match the TV add-on's first three stamps without exposing viewing times.
+async function libraryVersion(db: D1Database) {
+  const state = await db.prepare(`
+    SELECT (SELECT MAX(id) FROM series) AS seriesId,
+           (SELECT MAX(id) FROM movies) AS movieId,
+           (SELECT at FROM tv_activity WHERE key='episodes') AS episodes,
+           (SELECT at FROM tv_activity WHERE key='movies') AS movies,
+           (SELECT at FROM tv_activity WHERE key='paused_episodes') AS pausedSeries,
+           (SELECT at FROM tv_activity WHERE key='paused_movies') AS pausedMovies,
+           (SELECT group_concat(id || ':' || updatedAt) FROM
+              (SELECT id, updatedAt FROM tv_lists ORDER BY id)) AS lists
+  `).first()
+  if (!state) throw new Error('Missing library version')
+  async function stamp(...values: unknown[]) {
+    const bytes = new TextEncoder().encode(JSON.stringify(values))
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    return Array.from(hash.slice(0, 12), n => n.toString(16).padStart(2, '0')).join('')
+  }
+  const [series, movies, lists] = await Promise.all([
+    stamp('series', state.seriesId, state.episodes, state.pausedSeries),
+    stamp('movies', state.movieId, state.movies, state.pausedMovies),
+    stamp('lists', state.lists),
+  ])
+  return { series, movies, lists }
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url)
@@ -85,6 +111,9 @@ export default {
       if (origin && origin !== cors['Access-Control-Allow-Origin']) return json({ error: 'Origin not allowed' }, 403, cors)
       if (env.LIBRARY_TOKEN && request.headers.get('Authorization') !== 'Bearer ' + env.LIBRARY_TOKEN) {
         return json({ error: 'Library access required' }, 401, cors)
+      }
+      if (path === '/api/library-version' && method === 'GET') {
+        return json(await libraryVersion(env.DB), 200, cors)
       }
       await ensureSchema(env.DB)
       if (path === '/api/taste' && method === 'GET') {
