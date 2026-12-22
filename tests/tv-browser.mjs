@@ -2,12 +2,22 @@
 // handled in memory. All catalog artwork and third-party APIs are intercepted.
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
 import { createServer } from 'vite'
 import { library } from './fixture.mjs'
 import worker from '../worker/src/index.ts'
 
 const { chromium, webkit } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright')
 const { api, DB, db } = library()
+const show = {
+  id:999123,genres:[],status:'Returning Series',
+  seasons:[{name:'Season 1',season_number:1,episode_count:1,air_date:'2022-01-01'}],
+  last_episode_to_air:{season_number:1,episode_number:1},next_episode_to_air:null,
+}
+// Exercise the TV writer against the same SQLite fixture. Stub TMDB inside its module.
+const tvSource = readFileSync(new URL('../tv-addon/worker.js',import.meta.url),'utf8') +
+  `\nconst fetch = async () => Response.json(${JSON.stringify(show)})\nexport { scrobble }`
+const { scrobble } = await import('data:text/javascript;base64,'+Buffer.from(tvSource).toString('base64'))
 const stamp = new Date().toISOString()
 await api('series', { title:'Test series', tmdbId:999123, status:'watching',
   firstAirDate:'2020-01-01', updatedAt:stamp, addedAt:stamp, notes:'' }, 201)
@@ -51,11 +61,7 @@ try {
       results:Array.from({length:44},(_,i)=>({id:i+1,name:'Pick '+i,poster_path:'/sample',
         first_air_date:'2021-01-01',vote_count:325,vote_average:7.8,genre_ids:[i%2?10765:35]})),
     }})
-    if (pathname.endsWith('/tv/999123')) return route.fulfill({json:{
-      id:999123,genres:[],status:'Returning Series',
-      seasons:[{name:'Season 1',season_number:1,episode_count:1,air_date:'2022-01-01'}],
-      last_episode_to_air:{season_number:1,episode_number:1},next_episode_to_air:null,
-    }})
+    if (pathname.endsWith('/tv/999123')) return route.fulfill({json:show})
     if (pathname.endsWith('/season/1')) return route.fulfill({json:{
       episodes:[{episode_number:1,air_date:'2022-01-02',name:'Episode 1'}],
     }})
@@ -249,6 +255,51 @@ try {
   await phone.getByRole('dialog').getByText('Home',{exact:true}).click()
   await phone.getByText('Watchlist',{exact:true}).first().click()
   assert.equal(await resume.count(),0)
+  await phone.getByText('Watching now',{exact:true}).first().click()
+  await resume.getByText('Test series').waitFor()
+  // Keep the phone open while a separate client changes the shared database.
+  const reads = []
+  phone.on('request', req => {
+    if (req.method()==='GET') reads.push(new URL(req.url()).pathname)
+  })
+  const tick = () => phone.waitForResponse(r => r.url().endsWith('/api/library-version') && r.request().method()==='GET')
+  // Let the first tick reconcile status changes from the initial metadata refresh.
+  await tick()
+  await tick()
+  reads.length = 0
+  const start = Date.now()
+  await tick()
+  const elapsed = Date.now()-start
+  assert.ok(elapsed > 2300 && elapsed < 4000, 'poll interval '+elapsed)
+  assert.deepEqual(reads.filter(p => /^\/api\/(series|movies|lists)$/.test(p)), [])
+  await phone.route('**/api/series',route => route.abort(),{times:1})
+  const episode = {show:{ids:{tmdb:999123}},episode:{season:1,number:1}}
+  await scrobble({DB},'pause',{...episode,progress:67})
+  await resume.locator('[role=progressbar][aria-valuenow="67"]').waitFor()
+  assert.equal(reads.filter(p=>p==='/api/series').length,2)
+  assert.ok(!reads.includes('/api/movies'))
+  await resume.click()
+  const season = phone.locator('.season-info').first()
+  await season.click()
+  await phone.locator('.episode').getByText(/67% played/).waitFor()
+  await scrobble({DB},'stop',{...episode,progress:95})
+  assert.equal((await api('series/1')).queue,'caughtup')
+  await phone.locator('.episode[data-watched=true]').waitFor()
+  assert.equal(await season.getAttribute('aria-expanded'),'true')
+  assert.equal(await phone.locator('.season-meter [role=progressbar]').first().getAttribute('aria-valuenow'),'100')
+  await phone.keyboard.press('Escape')
+  await resume.getByText('Paused film').waitFor()
+  await scrobble({DB},'pause',{movie:{ids:{tmdb:999123}},progress:72})
+  await resume.locator('[role=progressbar][aria-valuenow="72"]').waitFor()
+  await phone.context().setOffline(true)
+  await phone.waitForFunction(() => !navigator.onLine)
+  reads.length = 0
+  await scrobble({DB},'pause',{movie:{ids:{tmdb:999123}},progress:75})
+  await phone.waitForTimeout(3300)
+  assert.ok(!reads.includes('/api/library-version'))
+  await phone.context().setOffline(false)
+  await resume.locator('[role=progressbar][aria-valuenow="75"]').waitFor()
+  console.log('Open phone synchronized episode pause, expanded season, completion and film progress. Poll interval',elapsed,'ms')
   assert.deepEqual(errors,[])
   console.log('Phone menu, edge-to-edge height, series/film carousel, progress and ratings passed')
   console.log('Chrome TV mode, access, history, failure recovery, queues, remote focus, recommendations, ratings and theme persistence passed')
