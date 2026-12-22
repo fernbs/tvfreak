@@ -234,27 +234,58 @@ async function buildManifest(env) {
 
   return {
     id: 'com.fernbs.tvfreak',
-    version: '1.3.0',
+    version: '1.3.1',
     name: 'TVFREAK',
     description: 'Por empezar reúne lo guardado. Sigue lo que ya empezaste en Seguir viendo. Series al día espera nuevos episodios.',
     resources: ['catalog'],
     types: ['series', 'movie'],
-    idPrefixes: ['tt'],
+    idPrefixes: ['tt', 'tmdb:'],
     catalogs,
     behaviorHints: { configurable: false, configurationRequired: false },
   }
 }
 
 // ── Catálogos ───────────────────────────────────────────────────────────
+// A foreground TV only needs a change signal. Never return activity dates,
+// library ids, titles or progress. The existing triggers update tv_activity
+// in the same transaction as the mobile write. MAX(id) uses the primary key
+// and distinguishes inserts in the same millisecond, including bulk imports.
+async function libraryVersion(env) {
+  const state = await env.DB.prepare(`
+    SELECT (SELECT MAX(id) FROM series) AS seriesId,
+           (SELECT MAX(id) FROM movies) AS movieId,
+           (SELECT at FROM tv_activity WHERE key='episodes') AS episodes,
+           (SELECT at FROM tv_activity WHERE key='movies') AS movies,
+           (SELECT at FROM tv_activity WHERE key='paused_episodes') AS pausedSeries,
+           (SELECT at FROM tv_activity WHERE key='paused_movies') AS pausedMovies,
+           (SELECT at FROM tv_activity WHERE key='watchlist') AS watchlist,
+           (SELECT group_concat(id || ':' || updatedAt) FROM
+              (SELECT id, updatedAt FROM tv_lists ORDER BY id)) AS lists
+  `).first()
+  async function stamp(...values) {
+    const bytes = new TextEncoder().encode(JSON.stringify(values))
+    const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+    return Array.from(hash.slice(0, 12), n => n.toString(16).padStart(2, '0')).join('')
+  }
+  const stamps = await Promise.all([
+    stamp('series', state.seriesId, state.episodes, state.pausedSeries),
+    stamp('movies', state.movieId, state.movies, state.pausedMovies),
+    stamp('lists', state.lists),
+    stamp('queue', state.watchlist),
+  ])
+  return new Response(stamps.join('.'), {
+    headers: { 'Content-Type': 'text/plain', 'Cache-Control': 'private, no-store' },
+  })
+}
+
 async function libraryCatalog(env, cat, extra) {
   const skip = parseInt(extra.skip || '0', 10) || 0
   const { results } = await env.DB.prepare(cat.sql).all()
   const page = results.slice(skip, skip + PAGE)
   // Aquí no hay más llamadas externas, así que gastamos casi todo el límite de 50
   const ids = await resolveImdb(env, cat.kind, page.map(r => r.tmdbId), 45)
-  const metas = page
-    .filter(r => ids.get(r.tmdbId))
-    .map(r => rowToMeta(r, cat.type, ids.get(r.tmdbId)))
+  // A new release or temporary TMDB failure must not hide a saved title.
+  const metas = page.map(r => rowToMeta(r, cat.type, ids.get(r.tmdbId) || `tmdb:${r.tmdbId}`))
   return { metas }
 }
 
@@ -568,10 +599,10 @@ export default {
     try {
       if (path === '/' || path === '/configure') return homePage(url.host)
 
+      if (path === '/library-version') return await libraryVersion(env)
       await ensureTable(env)
 
-      // 5 minutos de caché: así una lista nueva llega a la tele al abrir la app
-      if (path === '/manifest.json') return json(await buildManifest(env), 300)
+      if (path === '/manifest.json') return tj(await buildManifest(env))
 
       // /catalog/{type}/{id}.json  o  /catalog/{type}/{id}/{extra}.json
       const m = path.match(/^\/catalog\/(series|movie)\/([^/]+?)(?:\/([^/]+))?\.json$/)
@@ -580,11 +611,11 @@ export default {
         const extra = parseExtra(rawExtra)
 
         if (LIBRARY[id] && LIBRARY[id].type === type) {
-          return json(await libraryCatalog(env, LIBRARY[id], extra), 0)
+          return tj(await libraryCatalog(env, LIBRARY[id], extra))
         }
 
         const lm = id.match(/^tvf_list_(\d+)$/)
-        if (lm && type === 'movie') return json(await listCatalog(env, parseInt(lm[1], 10), extra), 120)
+        if (lm && type === 'movie') return tj(await listCatalog(env, parseInt(lm[1], 10), extra))
 
         const kind = type === 'series' ? 'tv' : 'movie'
 
@@ -1705,8 +1736,8 @@ async function listCatalog(env, listId, extra) {
     results = (await env.DB.prepare('SELECT * FROM tv_list_items WHERE listId = ? ORDER BY rank, id')
       .bind(listId).all()).results
   } catch {} // la tabla aún no existe si la tele nunca ha hablado con el worker
-  const metas = results.slice(skip, skip + PAGE).filter(r => r.imdbId).map(r => ({
-    id: r.imdbId,
+  const metas = results.slice(skip, skip + PAGE).map(r => ({
+    id: r.imdbId || `tmdb:${r.tmdbId}`,
     type: 'movie',
     name: r.title,
     poster: r.posterPath ? POSTER + r.posterPath : undefined,
