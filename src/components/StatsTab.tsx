@@ -6,6 +6,7 @@ import type { Series, Movie } from '../types'
 import { queueConfig, queueOf } from '../types'
 
 interface Props {
+  historyRevision: number
   allSeries: Series[]
   allMovies: Movie[]
 }
@@ -135,13 +136,16 @@ function DonutChart({ data, total }: { data: DonutSegment[]; total: number }) {
   )
 }
 
-export function StatsTab({ allSeries, allMovies }: Props) {
+export function StatsTab({ allSeries, allMovies, historyRevision }: Props) {
   const [stats, setStats] = useState<AppStats | null>(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
-    getAppStats().then(setStats).catch(() => setStats(null)).finally(() => setLoading(false))
-  }, [])
+    let current = true
+    getAppStats().then(data => { if (current) setStats(data) }).catch(() => {})
+      .finally(() => { if (current) setLoading(false) })
+    return () => { current = false }
+  }, [historyRevision])
 
   const totalSeries = allSeries.length
   const totalMovies = allMovies.length

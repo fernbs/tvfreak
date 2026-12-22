@@ -5,7 +5,7 @@ import { localDate } from '../lib/utils'
 import { useState, useEffect, useRef } from 'react'
 import { ChevronDown, ChevronRight, Lock, Check, Minus, Calendar, Layers3, CircleCheck, CirclePlay } from 'lucide-react'
 import { getSeasonEpisodes, posterUrl } from '../lib/tmdb'
-import { getWatchedEpisodes, unmarkEpisode, bulkMarkEpisodes, unmarkSeasonEpisodes } from '../lib/api'
+import { getWatchedEpisodes, unmarkEpisode, bulkMarkEpisodes, unmarkSeasonEpisodes, SYNC_INTERVAL } from '../lib/api'
 import type { Series, TmdbSeason, TmdbEpisode, TmdbShowDetail } from '../types'
 import { formatAirDate, isReleased } from '../lib/utils'
 
@@ -133,24 +133,36 @@ export function EpisodeList({ resume, seriesId, tmdbId, seasons, last, onProgres
   const [retry, setRetry] = useState(0)
   const saving = useRef(false)
   useEffect(() => {
+    if (busy) return
     let current = true
     let revision = 0
+    let retryTimer: number | undefined
     const load = async () => {
-      if (document.hidden || saving.current) return
+      if (document.hidden || saving.current || !navigator.onLine) return
+      window.clearTimeout(retryTimer)
       const request = ++revision
-      setReady(false)
-      setFailed(false)
       try {
         const episodes = await getWatchedEpisodes(seriesId)
-        if (!current || request !== revision) return
+        if (!current || request !== revision || saving.current) return
         setWatched(new Set(episodes.map(e => `${e.seasonNumber}-${e.episodeNumber}`)))
+        setFailed(false)
         setReady(true)
-      } catch { if (current && request === revision) setFailed(true) }
+      } catch {
+        if (!current || request !== revision) return
+        setFailed(true)
+        retryTimer = window.setTimeout(load, SYNC_INTERVAL)
+      }
     }
     void load()
     document.addEventListener('visibilitychange', load)
-    return () => { current = false; document.removeEventListener('visibilitychange', load) }
-  }, [seriesId, retry])
+    window.addEventListener('online', load)
+    return () => {
+      current = false
+      window.clearTimeout(retryTimer)
+      document.removeEventListener('visibilitychange', load)
+      window.removeEventListener('online', load)
+    }
+  }, [seriesId, resume.updatedAt, retry, busy])
 
   async function run(action: () => Promise<void>) {
     if (saving.current || !ready) return
@@ -159,6 +171,7 @@ export function EpisodeList({ resume, seriesId, tmdbId, seasons, last, onProgres
     try { await action() }
     catch {
       toast.error('Could not confirm your progress. Refreshing history.')
+      setReady(false)
       setRetry(n => n + 1)
     } finally { saving.current = false; setBusy(false) }
   }
@@ -269,7 +282,7 @@ export function EpisodeList({ resume, seriesId, tmdbId, seasons, last, onProgres
     await mark([...(includePrevious ? previousEpisodes : []), { seasonNumber, episodeNumber }])
   }
 
-  if (failed) return <button className="p-3 text-rose-300" onClick={() => setRetry(n => n+1)}>Couldn’t load your history. Retry</button>
+  if (failed && !ready) return <button className="p-3 text-rose-300" onClick={() => setRetry(n => n+1)}>Couldn’t load your history. Retry</button>
   if (!ready) return <p role="status">Loading watch history…</p>
   const regularSeasons = seasons.filter(s => s.season_number > 0)
   const specialsSeason = seasons.find(s => s.season_number === 0)
